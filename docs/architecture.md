@@ -109,6 +109,6 @@ C4Component
 |---|---|---|
 | `GET /api/strip` | 60 s (15 s after a failure) | about 3 KB |
 | `GET /api/car`, `/api/heating`, `/api/lights` | every other `/api/strip` (about 2 min), and after a button | under 1 KB each |
-| `GET /api/strip/map` | at start, then every 10 min | about 20 KB |
-| `GET /api/strip/anim` | at start, then every 30 min | about 40 KB |
+| `GET /api/strip/map` | at start, then every 10 min (1 min after a failure) | about 30 KB |
+| `GET /api/strip/anim` | at start, then every 30 min | about 200 KB |
 | `POST /api/car/max-charge`, `/api/heating/boost`, `/api/lights/set` | on a button | tiny |

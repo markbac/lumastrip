@@ -86,10 +86,10 @@ sequenceDiagram
     B-->>L: land runs, coast, rain runs, isobars/fronts now, home
     L->>P: ui_map()
     L->>B: GET /api/strip/anim (every 30 min)
-    B-->>L: 17 frames: isobars, highs/lows, fronts
+    B-->>L: 97 half-hour frames: isobars, highs/lows, fronts
     L->>P: ui_map_anim()
     loop while the Pressure page is on screen
-        P->>P: paint frame into the canvas (now 4 s, then 0.7 s each)
+        P->>P: paint frame into the canvas (now 4 s, then 0.4 s each)
     end
 ```
 

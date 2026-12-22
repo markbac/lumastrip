@@ -26,9 +26,12 @@ inside the map, and a yellow dot for home.
 
 1. **Now**, with the latest **rain radar** (grey drizzle, light blue light,
    blue moderate, purple heavy, yellow very heavy) and its time, for 4 seconds.
-2. Then the **forecast plays**: every 3 hours to +48 h, 0.7 s a frame, with the
-   label showing the day and time. The last frame stays for 2.5 s, then it
-   starts again.
+2. Then the **forecast plays** as an animation: every half hour to +48 h,
+   0.4 s a frame (about 40 seconds), with the day and time at the top and a
+   bar along the bottom showing how far ahead it is. The last frame stays for
+   2.5 s, then it starts again from Now. Tap to pause. Swiping to the page
+   always starts it from Now, and the pages wait for one full play before
+   moving on.
 3. **Estimated fronts** are drawn on the forecast: cold fronts blue with
    triangles, warm fronts red with half discs, stationary purple with both.
    The symbols point the way the front is moving. They are worked out from the

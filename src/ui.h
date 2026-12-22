@@ -123,7 +123,7 @@ struct HeatData {
 #define MAP_MAX_ISO_PTS 1500    ///< Points in one frame's isobars.
 #define MAP_MAX_FRONTS 12       ///< Fronts in one frame.
 #define MAP_MAX_FRONT_PTS 400   ///< Points in one frame's fronts.
-#define ANIM_MAX_FRAMES 17      ///< Now to +48 h every 3 hours.
+#define ANIM_MAX_FRAMES 97      ///< Now to +48 h every half hour.
 /// @}
 
 /** @brief Kind of an estimated front. */
@@ -131,7 +131,8 @@ enum FrontKind : uint8_t { FRONT_COLD, FRONT_WARM, FRONT_STATIONARY };
 
 /** @brief What moves on the map: isobars, highs/lows and estimated fronts for one time. */
 struct MapOverlay {
-  char label[24];                           ///< "Now" or e.g. "Wed 03:00".
+  char label[24];                           ///< "Now" or e.g. "Wed 03:30".
+  int16_t minutes;                          ///< Minutes ahead of now (0 for now).
   int nIso;                                 ///< Isobars.
   int16_t isoStart[MAP_MAX_ISOBARS + 1];    ///< Index of each isobar's first point in @c isoPts.
   int16_t level[MAP_MAX_ISOBARS];           ///< hPa of each isobar.
@@ -195,6 +196,9 @@ struct UiAction {
 
 /** @brief Show the map's fixed layers and now (main.cpp keeps @p m valid). */
 void ui_map(const MapData *m);
+
+/** @brief true while the map is playing its first loop on screen (the page timer waits for it). */
+bool ui_map_playing();
 
 /** @brief Give the map the forecast to play (main.cpp keeps @p a valid; NULL stops it). */
 void ui_map_anim(const MapAnim *a);

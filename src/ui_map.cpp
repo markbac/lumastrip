@@ -8,11 +8,12 @@
  * The map (north-west England: land, sea, coast, isobars every hPa, highs
  * and lows, home, and rain radar on the Now frame) comes ready-made in pixels from GET /api/strip/map and is
  * painted into a canvas. While the page is on screen it plays the forecast:
- * now (with radar) for 4 s, then every 3 hours to +48 h with estimated
+ * now (with radar) for 4 s, then every half hour to +48 h (0.4 s each) with estimated
  * fronts (cold blue triangles, warm red half discs). Tap to pause.
  */
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_heap_caps.h"
 
@@ -42,6 +43,8 @@ static const MapAnim *A;      ///< Forecast to play (owned by main.cpp), or NULL
 static int frame;             ///< Frame on show (0 = now, with radar).
 static bool paused;           ///< Tapped to hold the current frame.
 static uint32_t next_step_ms; ///< When to move to the next frame.
+static bool on_screen;        ///< The map page was on screen at the last timer tick.
+static bool played_once;      ///< A whole loop has played since the page came on screen.
 
 #define SEA lv_color_hex(0x12344f)
 #define LAND lv_color_hex(0x2f4a30)
@@ -52,7 +55,7 @@ static uint32_t next_step_ms; ///< When to move to the next frame.
 #define F_STAT lv_color_hex(0xc060ff)
 
 #define HOLD_NOW_MS 4000   ///< Now (with radar) stays this long.
-#define STEP_MS 700        ///< Each forecast frame.
+#define STEP_MS 400        ///< Each forecast frame (half an hour): 48 hours play in about 40 s.
 #define HOLD_END_MS 2500   ///< The last frame stays this long.
 
 /** @brief Set one pixel, if it is on the map. */
@@ -191,15 +194,36 @@ static void paint(const MapOverlay &o, bool radar) {
   }
 }
 
-/** @brief Show the current frame: now with radar, or a forecast frame. */
+/** @brief A timeline along the bottom of the map: how far into the 48 hours this frame is. */
+static void timeline() {
+  if (!A || A->n < 2) return;
+  const int y0 = MAP_PX_H - 4, x0 = 0, w = MAP_PX_W;
+  int fill = w * frame / (A->n - 1);
+  for (int y = y0; y < MAP_PX_H; y++)
+    for (int x = x0; x < w; x++) map_buf[y * MAP_PX_W + x] = x < fill ? C_WARM : lv_color_hex(0x1c2733);
+  for (int k = 1; k < 2; k++) {  // a tick at +24 h
+    int x = w * k / 2;
+    for (int y = y0 - 3; y < MAP_PX_H; y++) px(x, y, C_TEXT);
+  }
+}
+
+/** @brief Show the current frame: now with radar, or a forecast frame, with its time. */
 static void show_frame() {
   if (!map_buf || !M || !M->ok) return;
   bool now = frame == 0 || !A || frame >= A->n;
   const MapOverlay &o = now ? M->now : A->f[frame];
   paint(o, now);
+  timeline();
   char b[64];
-  if (now) snprintf(b, sizeof b, "Now%s%s", M->radar[0] ? "  " : "", M->radar);
-  else snprintf(b, sizeof b, "%s  (+%dh)", o.label, frame * 3);
+  if (now) {
+    char hhmm[8] = "";
+    time_t t = time(nullptr);
+    struct tm lt;
+    if (t > 1600000000) strftime(hhmm, sizeof hhmm, "%H:%M", localtime_r(&t, &lt));
+    snprintf(b, sizeof b, "Now %s%s%s", hhmm, M->radar[0] ? "   " : "", M->radar);
+  } else {
+    snprintf(b, sizeof b, "%s   +%dh", o.label, o.minutes / 60);
+  }
   lv_label_set_text(map_label, b);
   lv_label_set_text(map_hint, !A || A->n < 2 ? "" : paused ? "Paused: tap to play" : "Tap to pause");
   lv_label_set_text(map_err, M->error);
@@ -208,10 +232,20 @@ static void show_frame() {
 
 /** @brief Timer: step through the forecast while the map page is on screen. */
 static void step(lv_timer_t *t) {
-  if (paused || !A || A->n < 2 || lv_scr_act() != map_page) return;
+  bool visible = lv_scr_act() == map_page;
   uint32_t now = lv_tick_get();
+  if (visible && !on_screen) {  // just swiped (or moved) to the map: start from now
+    frame = 0;
+    played_once = false;
+    paused = false;
+    next_step_ms = now + HOLD_NOW_MS;
+    show_frame();
+  }
+  on_screen = visible;
+  if (!visible || paused || !A || A->n < 2) return;
   if ((int32_t)(now - next_step_ms) < 0) return;
   frame = (frame + 1) % A->n;
+  if (frame == 0) played_once = true;
   next_step_ms = now + (frame == 0 ? HOLD_NOW_MS : frame == A->n - 1 ? HOLD_END_MS : STEP_MS);
   show_frame();
 }
@@ -222,6 +256,8 @@ static void map_tap(lv_event_t *e) {
   next_step_ms = lv_tick_get() + STEP_MS;
   show_frame();
 }
+
+bool ui_map_playing() { return on_screen && !paused && A && A->n > 1 && !played_once; }
 
 void ui_map(const MapData *m) {
   M = m;
@@ -293,14 +329,14 @@ void ui_build_map(lv_obj_t *p) {
     ctr_lbl[k] = ui_label(p, &lv_font_montserrat_24, C_TEXT, 0, 0, "");
     lv_obj_add_flag(ctr_lbl[k], LV_OBJ_FLAG_HIDDEN);
   }
-  map_label = ui_label(p, &lv_font_montserrat_14, C_TEXT, 4, 2, "Isobars: waiting...");
+  map_label = ui_label(p, &lv_font_montserrat_20, C_TEXT, 4, 2, "Isobars: waiting...");
   lv_obj_set_style_bg_color(map_label, C_BG, 0);
   lv_obj_set_style_bg_opa(map_label, LV_OPA_70, 0);
   lv_obj_set_style_pad_hor(map_label, 4, 0);
-  map_hint = ui_label(p, &lv_font_montserrat_12, C_DIM, 4, 154, "");
+  map_hint = ui_label(p, &lv_font_montserrat_12, C_DIM, 4, 150, "");
   lv_obj_set_style_bg_color(map_hint, C_BG, 0);
   lv_obj_set_style_bg_opa(map_hint, LV_OPA_70, 0);
-  map_err = ui_label(p, &lv_font_montserrat_12, C_WATCH, 4, 136, "");
+  map_err = ui_label(p, &lv_font_montserrat_12, C_WATCH, 4, 132, "");
   ui_label(p, &lv_font_montserrat_12, C_DIM, PANEL_X, 4, "PRESSURE AT HOME");
   p_now = ui_label(p, &lv_font_montserrat_28, C_TEXT, PANEL_X, 18, "--");
   p_band = ui_label(p, &lv_font_montserrat_16, C_WATCH, PANEL_X + 130, 26, "");

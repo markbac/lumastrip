@@ -60,6 +60,6 @@ All of these are in `include/user_config.h`.
 | Two 640 × 172 LVGL frames | PSRAM | 2 × 220 KB |
 | Map canvas (392 × 172) | PSRAM | 135 KB |
 | Map layers and now | PSRAM | about 60 KB |
-| 17 forecast frames | PSRAM | about 170 KB |
+| 97 forecast frames | PSRAM | about 770 KB |
 | Two DMA chunks for the panel | internal RAM | 2 × 22 KB |
-| Big JSON replies while parsing | PSRAM (own allocator) | up to about 300 KB |
+| Big JSON replies while parsing | PSRAM (own allocator) | up to about 1 MB |

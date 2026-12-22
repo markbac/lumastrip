@@ -223,16 +223,24 @@ y down), about 20 KB. Server code: `isobars.py` (`map_frame`) and `radar.py`.
 
 ## GET /api/strip/anim
 
-The forecast the map plays: every 3 hours from now to +48 h (17 frames),
-about 40 KB. Same pixel space and the same `isobars`, `centres` and `fronts` as
-above. Cached until the grid is refreshed (every 3 h) or the hour changes.
+The forecast the map plays: every half hour from this hour to +48 h (97
+frames), about 200 KB. Same pixel space and the same `isobars`, `centres` and
+`fronts` as above. Fields are blended between the forecast's hours, so things
+move in small steps. Frames are cached one by one and worked out ahead in the
+background; the reply is normally instant.
+
+| Field | Meaning |
+|---|---|
+| `step` | Minutes between frames (30) |
+| `frames[].m`, `frames[].h` | Minutes and whole hours ahead of this hour |
+| `frames[].label` | `Now`, then day and time, e.g. `Tue 21:30` (local time) |
 
 ```json
 {
-  "step": 3, "error": "",
+  "step": 30, "error": "",
   "frames": [
-    {"h": 0, "label": "Now", "isobars": [...], "centres": [...], "fronts": [...]},
-    {"h": 3, "label": "Tue 21:00", "isobars": [...], "centres": [], "fronts": [...]}
+    {"h": 0, "m": 0, "label": "Now", "isobars": [...], "centres": [...], "fronts": [...]},
+    {"h": 3, "m": 210, "label": "Tue 21:30", "isobars": [...], "centres": [], "fronts": [...]}
   ]
 }
 ```

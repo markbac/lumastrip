@@ -17,7 +17,7 @@ flowchart LR
     HL --> MAP
     FR --> MAP
     RAIN --> MAP
-    ISO --> ANIM["/api/strip/anim<br/>17 frames"]
+    ISO --> ANIM["/api/strip/anim<br/>97 half-hour frames"]
     HL --> ANIM
     FR --> ANIM
 ```
@@ -65,6 +65,15 @@ data. LumaBoard estimates them with the standard automatic method, the
    front, otherwise **stationary**. Occlusions are not identified.
 5. Lines shorter than 24 px are dropped. Each front comes with the side the
    symbols go (the way it is moving).
+6. For the animation the temperature and humidity are averaged over 3 hours
+   either side first, and a front that shows in only one frame (with nothing
+   within 40 px in the frame before or after) is dropped, so fronts glide
+   rather than blink.
+
+The map is only about 220 km from top to bottom, so a typical front crosses it
+in about half a day. That is why the animation runs every half hour, with the
+fields blended between the forecast's hours: at 3-hour steps a front jumped
+more than 100 px a frame.
 
 !!! note "How good is it?"
     On a 1° grid the fronts land in the right places, in the kinks of the
@@ -82,15 +91,19 @@ on the Now frame.
 
 ## The player on the strip
 
-`ui_map.cpp` keeps the land/coast/radar layers (`MapData`) and up to 17 forecast
+`ui_map.cpp` keeps the land/coast/radar layers (`MapData`) and up to 97 forecast
 overlays (`MapAnim`) in PSRAM. An LVGL timer steps through them only while the
-Pressure page is on screen, repainting the canvas each time:
+Pressure page is on screen, repainting the canvas each time. It starts from
+Now whenever you swipe to the page, the label at the top shows the day and time
+of each frame (and how far ahead), and a bar along the bottom fills up to +48 h,
+with a tick at +24 h. The pages don't move on by themselves until the forecast
+has played once.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Now
     Now --> Forecast: after 4 s
-    Forecast --> Forecast: next frame every 0.7 s
+    Forecast --> Forecast: next half hour every 0.4 s
     Forecast --> Last: +48 h
     Last --> Now: after 2.5 s
     Now --> Paused: tap

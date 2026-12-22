@@ -187,9 +187,9 @@ static void fetch() {
  * @param[out] doc The parsed reply.
  * @return true on HTTP 200 with valid JSON.
  */
-static bool get_json(const char *path, JsonDocument &doc) {
+static bool get_json(const char *path, JsonDocument &doc, int timeout_ms = 20000) {
   HTTPClient http;
-  http.setTimeout(20000);  // the car and heating calls go on to other services
+  http.setTimeout(timeout_ms);  // the car and heating calls go on to other services
   http.begin(server + path);
   int code = http.GET();
   bool ok = code == 200 && !deserializeJson(doc, http.getString());
@@ -322,6 +322,7 @@ static PsramAllocator psram;
 /** @brief Read isobars, highs/lows and fronts from a map or anim frame into @p o. */
 static void parse_overlay(JsonObjectConst j, MapOverlay &o) {
   copy(o.label, sizeof o.label, j["label"]);
+  o.minutes = j["m"] | ((j["h"] | 0) * 60);
   o.nIso = 0;
   int n = 0;
   for (JsonObjectConst iso : j["isobars"].as<JsonArrayConst>()) {
@@ -353,11 +354,11 @@ static void parse_overlay(JsonObjectConst j, MapOverlay &o) {
 }
 
 /** @brief Fetch the map (land, coast, radar, now) and show it. */
-static void fetch_map() {
+static bool fetch_map() {
   if (!map_data) map_data = (MapData *)heap_caps_calloc(1, sizeof(MapData), MALLOC_CAP_SPIRAM);
-  if (!map_data) return;
+  if (!map_data) return false;
   JsonDocument doc(&psram);
-  if (!get_json("/api/strip/map?f=0", doc)) return;
+  if (!get_json("/api/strip/map?f=0", doc)) return false;
   if (display_lock(-1)) {  // the UI reads map_data while drawing
     MapData &m = *map_data;
     copy(m.error, sizeof m.error, doc["error"]);
@@ -390,14 +391,15 @@ static void fetch_map() {
     ui_map(map_data);
     display_unlock();
   }
+  return true;
 }
 
 /** @brief Fetch the forecast frames to play on the map. */
-static void fetch_anim() {
+static bool fetch_anim() {
   if (!map_anim) map_anim = (MapAnim *)heap_caps_calloc(1, sizeof(MapAnim), MALLOC_CAP_SPIRAM);
-  if (!map_anim) return;
+  if (!map_anim) return false;
   JsonDocument doc(&psram);
-  if (!get_json("/api/strip/anim", doc)) return;
+  if (!get_json("/api/strip/anim", doc, 60000)) return false;  // about 200 KB
   if (display_lock(-1)) {
     MapAnim &a = *map_anim;
     a.n = 0;
@@ -408,6 +410,7 @@ static void fetch_anim() {
     ui_map_anim(a.n ? map_anim : nullptr);
     display_unlock();
   }
+  return true;
 }
 
 /** @brief Fetch /api/lights and show them. */
@@ -593,14 +596,15 @@ void loop() {
       fetch_lights();
     }
     // The map: at start, then every 10 minutes (fresh radar); the forecast to play every 30.
-    static uint32_t map_ms, anim_ms;
-    if (!map_ms || now - map_ms > 10 * 60 * 1000UL) {
+    // After a failure, try again in a minute.
+    static uint32_t map_ms, anim_ms, map_wait, anim_wait;
+    if (!map_ms || now - map_ms > map_wait) {
       map_ms = now ? now : 1;
-      fetch_map();
+      map_wait = fetch_map() ? 10 * 60 * 1000UL : 60 * 1000UL;
     }
-    if (!anim_ms || now - anim_ms > 30 * 60 * 1000UL) {
+    if (!anim_ms || now - anim_ms > anim_wait) {
       anim_ms = now ? now : 1;
-      fetch_anim();
+      anim_wait = fetch_anim() ? 30 * 60 * 1000UL : 60 * 1000UL;
     }
   }
 
@@ -630,6 +634,12 @@ void loop() {
 
   // Swap between the two screens every 15 s, unless someone touched it in the last minute.
   if (display_take_touch()) last_page_ms = now;
+  bool map_playing = false;
+  if (display_lock(0)) {
+    map_playing = ui_map_playing();
+    display_unlock();
+  }
+  if (map_playing) last_page_ms = now;  // let the map finish one loop before moving on
   if (have_data && now - last_page_ms > 15000 && now - display_last_touch_ms() > 60000) {
     last_page_ms = now;
     if (display_lock(100)) {
