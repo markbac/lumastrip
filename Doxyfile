@@ -1,9 +1,9 @@
 # Doxygen settings for LumaStrip. Run `doxygen Doxyfile`; output goes to docs/html.
 PROJECT_NAME           = LumaStrip
 PROJECT_BRIEF          = "ESP32-S3 weather strip display for LumaBoard"
-OUTPUT_DIRECTORY       = docs
+OUTPUT_DIRECTORY       = build/doxygen
 CREATE_SUBDIRS         = NO
-INPUT                  = README.md docs/ARCHITECTURE.md docs/API.md src include
+INPUT                  = README.md src include
 FILE_PATTERNS          = *.c *.cpp *.h *.md
 RECURSIVE              = YES
 EXCLUDE                = include/local_config.h include/lv_conf.h src/board

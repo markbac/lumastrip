@@ -1,0 +1,67 @@
+site_name: LumaStrip
+site_description: A 640x172 ESP32-S3 touch strip showing weather, an animated isobar map, car charging, heating boost and lights, fed by LumaBoard.
+repo_url: https://github.com/markbac/lumastrip
+repo_name: markbac/lumastrip
+edit_uri: edit/main/docs/
+
+nav:
+  - Home: index.md
+  - Using it:
+      - The pages: pages.md
+      - Hardware: hardware.md
+      - Build, flash and Wi-Fi: setup.md
+  - How it works:
+      - Architecture (C4): architecture.md
+      - Firmware: firmware.md
+      - Sequences: sequences.md
+      - The map, radar and fronts: map.md
+      - Car profiles: car-profiles.md
+  - Reference:
+      - API LumaStrip uses: api.md
+      - Changing and adding pages: development.md
+      - Code reference (Doxygen): https://markbac.github.io/lumastrip/reference/
+
+theme:
+  name: material
+  language: en
+  icon:
+    logo: material/weather-partly-cloudy
+    repo: fontawesome/brands/github
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: blue grey
+      accent: amber
+      toggle: { icon: material/weather-night, name: Dark mode }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: blue grey
+      accent: amber
+      toggle: { icon: material/weather-sunny, name: Light mode }
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - content.code.copy
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc: { permalink: true }
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg

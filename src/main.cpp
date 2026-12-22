@@ -307,22 +307,59 @@ static void fetch_heat() {
   }
 }
 
-static MapData *map_data;     ///< Isobar map frame (in PSRAM, ~40 KB).
+static MapData *map_data;  ///< Map layers and now (PSRAM).
+static MapAnim *map_anim;  ///< Forecast frames to play (PSRAM).
 static LightsData lights;
 
-/** @brief Fetch isobar map frame @p frame and show it. */
-static void fetch_map(int frame) {
+/** @brief ArduinoJson allocator in PSRAM, for the big map replies. */
+struct PsramAllocator : ArduinoJson::Allocator {
+  void *allocate(size_t n) override { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
+  void deallocate(void *p) override { heap_caps_free(p); }
+  void *reallocate(void *p, size_t n) override { return heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM); }
+};
+static PsramAllocator psram;
+
+/** @brief Read isobars, highs/lows and fronts from a map or anim frame into @p o. */
+static void parse_overlay(JsonObjectConst j, MapOverlay &o) {
+  copy(o.label, sizeof o.label, j["label"]);
+  o.nIso = 0;
+  int n = 0;
+  for (JsonObjectConst iso : j["isobars"].as<JsonArrayConst>()) {
+    JsonArrayConst pts = iso["pts"];
+    if (o.nIso >= MAP_MAX_ISOBARS || n + (int)pts.size() / 2 > MAP_MAX_ISO_PTS) break;
+    o.isoStart[o.nIso] = n;
+    o.level[o.nIso] = iso["p"] | 0;
+    for (size_t i = 0; i + 1 < pts.size(); i += 2, n++) o.isoPts[n][0] = pts[i], o.isoPts[n][1] = pts[i + 1];
+    o.isoStart[++o.nIso] = n;
+  }
+  o.nCentres = 0;
+  for (JsonArrayConst c : j["centres"].as<JsonArrayConst>()) {
+    if (o.nCentres >= 6) break;
+    const char *kind = c[0] | "L";
+    o.centres[o.nCentres++] = {kind[0], (int16_t)(c[1] | 0), (int16_t)(c[2] | 0), (int16_t)(c[3] | 0)};
+  }
+  o.nFronts = 0;
+  n = 0;
+  for (JsonObjectConst f : j["fronts"].as<JsonArrayConst>()) {
+    JsonArrayConst pts = f["pts"];
+    if (o.nFronts >= MAP_MAX_FRONTS || n + (int)pts.size() / 2 > MAP_MAX_FRONT_PTS) break;
+    const char *t = f["t"] | "stat";
+    o.fKind[o.nFronts] = !strcmp(t, "cold") ? FRONT_COLD : !strcmp(t, "warm") ? FRONT_WARM : FRONT_STATIONARY;
+    o.fSide[o.nFronts] = (f["s"] | 1) < 0 ? -1 : 1;
+    o.fStart[o.nFronts] = n;
+    for (size_t i = 0; i + 1 < pts.size(); i += 2, n++) o.fPts[n][0] = pts[i], o.fPts[n][1] = pts[i + 1];
+    o.fStart[++o.nFronts] = n;
+  }
+}
+
+/** @brief Fetch the map (land, coast, radar, now) and show it. */
+static void fetch_map() {
   if (!map_data) map_data = (MapData *)heap_caps_calloc(1, sizeof(MapData), MALLOC_CAP_SPIRAM);
   if (!map_data) return;
-  char path[32];
-  snprintf(path, sizeof path, "/api/strip/map?f=%d", frame);
-  JsonDocument doc;
-  if (!get_json(path, doc)) return;
+  JsonDocument doc(&psram);
+  if (!get_json("/api/strip/map?f=0", doc)) return;
   if (display_lock(-1)) {  // the UI reads map_data while drawing
     MapData &m = *map_data;
-    m.frame = doc["f"] | 0;
-    m.nFrames = doc["frames"].as<JsonArrayConst>().size();
-    copy(m.label, sizeof m.label, doc["label"]);
     copy(m.error, sizeof m.error, doc["error"]);
     JsonArrayConst home = doc["home"];
     m.homeX = home.isNull() ? -1 : (int16_t)home[0];
@@ -330,52 +367,45 @@ static void fetch_map(int frame) {
     m.nSpans = 0;
     for (JsonArrayConst row : doc["land"].as<JsonArrayConst>()) {
       int y = row[0];
-      for (size_t i = 1; i + 1 < row.size() && m.nSpans < MAP_MAX_SPANS; i += 2) {
-        m.spans[m.nSpans][0] = y;
-        m.spans[m.nSpans][1] = row[i];
-        m.spans[m.nSpans][2] = row[i + 1];
-        m.nSpans++;
-      }
+      for (size_t i = 1; i + 1 < row.size() && m.nSpans < MAP_MAX_SPANS; i += 2, m.nSpans++)
+        m.spans[m.nSpans][0] = y, m.spans[m.nSpans][1] = row[i], m.spans[m.nSpans][2] = row[i + 1];
     }
-    m.nLines = m.nPts = 0;
-    auto add_line = [&](JsonArrayConst flat) {
-      if (m.nLines >= MAP_MAX_LINES || m.nPts + (int)flat.size() / 2 > MAP_MAX_POINTS) return false;
-      m.lineStart[m.nLines++] = m.nPts;
-      for (size_t i = 0; i + 1 < flat.size(); i += 2) {
-        m.pts[m.nPts][0] = flat[i];
-        m.pts[m.nPts][1] = flat[i + 1];
-        m.nPts++;
-      }
-      m.lineStart[m.nLines] = m.nPts;
-      return true;
-    };
-    for (JsonArrayConst c : doc["coast"].as<JsonArrayConst>()) add_line(c);
-    m.nCoast = m.nLines;
-    for (JsonObjectConst iso : doc["isobars"].as<JsonArrayConst>()) {
-      if (m.nLines - m.nCoast >= MAP_MAX_ISOBARS) break;
-      int k = m.nLines - m.nCoast;
-      if (add_line(iso["pts"])) m.level[k] = iso["p"] | 0;
+    m.nCoast = 0;
+    int n = 0;
+    for (JsonArrayConst c : doc["coast"].as<JsonArrayConst>()) {
+      if (m.nCoast >= MAP_MAX_COAST || n + (int)c.size() / 2 > MAP_MAX_COAST_PTS) break;
+      m.coastStart[m.nCoast] = n;
+      for (size_t i = 0; i + 1 < c.size(); i += 2, n++) m.coastPts[n][0] = c[i], m.coastPts[n][1] = c[i + 1];
+      m.coastStart[++m.nCoast] = n;
     }
     m.nRain = 0;
     for (JsonArrayConst row : doc["rain"].as<JsonArrayConst>()) {
       int y = row[0];
-      for (size_t i = 1; i + 2 < row.size() && m.nRain < MAP_MAX_RAIN; i += 3) {
-        m.rain[m.nRain][0] = y;
-        m.rain[m.nRain][1] = row[i];
-        m.rain[m.nRain][2] = row[i + 1];
-        m.rain[m.nRain][3] = row[i + 2];
-        m.nRain++;
-      }
+      for (size_t i = 1; i + 2 < row.size() && m.nRain < MAP_MAX_RAIN; i += 3, m.nRain++)
+        m.rain[m.nRain][0] = y, m.rain[m.nRain][1] = row[i], m.rain[m.nRain][2] = row[i + 1], m.rain[m.nRain][3] = row[i + 2];
     }
     copy(m.radar, sizeof m.radar, doc["radarLabel"]);
-    m.nCentres = 0;
-    for (JsonArrayConst c : doc["centres"].as<JsonArrayConst>()) {
-      if (m.nCentres >= 6) break;
-      const char *kind = c[0] | "L";
-      m.centres[m.nCentres++] = {kind[0], (int16_t)(c[1] | 0), (int16_t)(c[2] | 0), (int16_t)(c[3] | 0)};
-    }
+    parse_overlay(doc.as<JsonObjectConst>(), m.now);
     m.ok = true;
     ui_map(map_data);
+    display_unlock();
+  }
+}
+
+/** @brief Fetch the forecast frames to play on the map. */
+static void fetch_anim() {
+  if (!map_anim) map_anim = (MapAnim *)heap_caps_calloc(1, sizeof(MapAnim), MALLOC_CAP_SPIRAM);
+  if (!map_anim) return;
+  JsonDocument doc(&psram);
+  if (!get_json("/api/strip/anim", doc)) return;
+  if (display_lock(-1)) {
+    MapAnim &a = *map_anim;
+    a.n = 0;
+    for (JsonObjectConst f : doc["frames"].as<JsonArrayConst>()) {
+      if (a.n >= ANIM_MAX_FRAMES) break;
+      parse_overlay(f, a.f[a.n++]);
+    }
+    ui_map_anim(a.n ? map_anim : nullptr);
     display_unlock();
   }
 }
@@ -409,10 +439,6 @@ static void fetch_lights() {
 
 /** @brief Carry out a button press from the Car or Heating page. */
 static void run_action(const UiAction &a) {
-  if (a.kind == ACT_MAP_FRAME) {
-    fetch_map(a.minutes);
-    return;
-  }
   if (a.kind == ACT_LIGHT) {
     String msg;
     if (a.minutes >= 0 && a.minutes < lights.n) {
@@ -566,11 +592,15 @@ void loop() {
       fetch_heat();
       fetch_lights();
     }
-    // The map: at start, then every 10 minutes (back to "Now", with fresh radar).
-    static uint32_t map_ms;
+    // The map: at start, then every 10 minutes (fresh radar); the forecast to play every 30.
+    static uint32_t map_ms, anim_ms;
     if (!map_ms || now - map_ms > 10 * 60 * 1000UL) {
       map_ms = now ? now : 1;
-      fetch_map(0);
+      fetch_map();
+    }
+    if (!anim_ms || now - anim_ms > 30 * 60 * 1000UL) {
+      anim_ms = now ? now : 1;
+      fetch_anim();
     }
   }
 

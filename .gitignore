@@ -1,4 +1,7 @@
 .pio/
 .vscode/
 docs/html/
+site/
+build/
 include/local_config.h
+tools/car_preview.png

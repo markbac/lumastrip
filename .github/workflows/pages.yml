@@ -1,5 +1,6 @@
 # Build the firmware (so a broken change is caught) and publish the docs
-# (README, architecture and the Doxygen code reference) to GitHub Pages.
+# (the MkDocs site with Mermaid diagrams, and the Doxygen code reference
+# under /reference/) to GitHub Pages.
 name: build-and-docs
 
 on:
@@ -36,11 +37,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y doxygen
-      - run: doxygen Doxyfile
+      - run: pip install mkdocs-material
+      - run: mkdocs build --strict
+      - run: mkdir -p build/doxygen && doxygen Doxyfile
+      - run: mkdir -p site/reference && cp -r build/doxygen/html/. site/reference/
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: docs/html
+          path: site
 
   deploy:
     if: github.ref == 'refs/heads/main'

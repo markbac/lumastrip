@@ -111,40 +111,63 @@ struct HeatData {
   float minT, maxT;  ///< Allowed boost temperatures.
 };
 
-/// @name Isobar map limits (see GET /api/strip/map)
+/// @name Isobar map limits (see GET /api/strip/map and /api/strip/anim)
 /// @{
-#define MAP_PX_W 392         ///< Map width in pixels.
-#define MAP_PX_H 172         ///< Map height in pixels.
-#define MAP_MAX_SPANS 1200   ///< Land runs (y, x0, x1).
-#define MAP_MAX_LINES 120    ///< Coast and isobar lines together.
-#define MAP_MAX_POINTS 6000  ///< Points in all lines together.
-#define MAP_MAX_ISOBARS 40   ///< Isobars (each one of the lines).
-#define MAP_MAX_RAIN 3000    ///< Radar runs (y, x0, x1, strength).
+#define MAP_PX_W 392            ///< Map width in pixels.
+#define MAP_PX_H 172            ///< Map height in pixels.
+#define MAP_MAX_SPANS 1200      ///< Land runs (y, x0, x1).
+#define MAP_MAX_COAST 80        ///< Coast lines.
+#define MAP_MAX_COAST_PTS 4000  ///< Points in all coast lines.
+#define MAP_MAX_RAIN 3000       ///< Radar runs (y, x0, x1, strength).
+#define MAP_MAX_ISOBARS 40      ///< Isobars in one frame.
+#define MAP_MAX_ISO_PTS 1500    ///< Points in one frame's isobars.
+#define MAP_MAX_FRONTS 12       ///< Fronts in one frame.
+#define MAP_MAX_FRONT_PTS 400   ///< Points in one frame's fronts.
+#define ANIM_MAX_FRAMES 17      ///< Now to +48 h every 3 hours.
 /// @}
 
-/** @brief One frame of the isobar map, already in pixels (from GET /api/strip/map). */
-struct MapData {
-  bool ok;                               ///< A frame has arrived.
-  int frame, nFrames;                    ///< This frame and how many there are.
-  char label[32];                        ///< e.g. "+24 h, Wed 17:00".
-  char error[96];                        ///< Problem getting the forecast ("" if none).
-  int16_t homeX, homeY;                  ///< Home marker (-1 if none).
-  int nSpans;                            ///< Land runs in @c spans.
-  int16_t spans[MAP_MAX_SPANS][3];       ///< y, x0, x1.
-  int nLines;                            ///< Lines in @c lineStart.
-  int nCoast;                            ///< The first nCoast lines are coast, the rest isobars.
-  int16_t lineStart[MAP_MAX_LINES + 1];  ///< Index of each line's first point in @c pts.
-  int16_t level[MAP_MAX_ISOBARS];        ///< hPa of each isobar (line nCoast + k).
-  int nPts;                              ///< Points used in @c pts.
-  int16_t pts[MAP_MAX_POINTS][2];        ///< x, y.
-  int nRain;                             ///< Radar runs in @c rain (Now frame only).
-  int16_t rain[MAP_MAX_RAIN][4];         ///< y, x0, x1, strength 1 (drizzle) .. 5 (very heavy).
-  char radar[24];                        ///< e.g. "Radar 17:30" ("" if none).
-  int nCentres;                          ///< High/low centres.
+/** @brief Kind of an estimated front. */
+enum FrontKind : uint8_t { FRONT_COLD, FRONT_WARM, FRONT_STATIONARY };
+
+/** @brief What moves on the map: isobars, highs/lows and estimated fronts for one time. */
+struct MapOverlay {
+  char label[24];                           ///< "Now" or e.g. "Wed 03:00".
+  int nIso;                                 ///< Isobars.
+  int16_t isoStart[MAP_MAX_ISOBARS + 1];    ///< Index of each isobar's first point in @c isoPts.
+  int16_t level[MAP_MAX_ISOBARS];           ///< hPa of each isobar.
+  int16_t isoPts[MAP_MAX_ISO_PTS][2];       ///< x, y.
+  int nCentres;                             ///< High/low centres.
   struct {
-    char kind;                           ///< 'H' or 'L'.
+    char kind;                              ///< 'H' or 'L'.
     int16_t x, y, hpa;
   } centres[6];
+  int nFronts;                              ///< Fronts.
+  FrontKind fKind[MAP_MAX_FRONTS];          ///< Cold, warm or stationary.
+  int8_t fSide[MAP_MAX_FRONTS];             ///< Which side of the line the symbols go (+1/-1).
+  int16_t fStart[MAP_MAX_FRONTS + 1];       ///< Index of each front's first point in @c fPts.
+  int16_t fPts[MAP_MAX_FRONT_PTS][2];       ///< x, y.
+};
+
+/** @brief The map's fixed layers plus the overlay for now (from GET /api/strip/map). */
+struct MapData {
+  bool ok;                                  ///< A map has arrived.
+  char error[96];                           ///< Problem getting the forecast ("" if none).
+  int16_t homeX, homeY;                     ///< Home marker (-1 if none).
+  int nSpans;                               ///< Land runs in @c spans.
+  int16_t spans[MAP_MAX_SPANS][3];          ///< y, x0, x1.
+  int nCoast;                               ///< Coast lines.
+  int16_t coastStart[MAP_MAX_COAST + 1];    ///< Index of each line's first point in @c coastPts.
+  int16_t coastPts[MAP_MAX_COAST_PTS][2];   ///< x, y.
+  int nRain;                                ///< Radar runs in @c rain.
+  int16_t rain[MAP_MAX_RAIN][4];            ///< y, x0, x1, strength 1 (drizzle) .. 5 (very heavy).
+  char radar[24];                           ///< e.g. "Radar 17:30" ("" if none).
+  MapOverlay now;                           ///< Isobars, highs/lows and fronts now.
+};
+
+/** @brief The forecast to play on the map (from GET /api/strip/anim). */
+struct MapAnim {
+  int n;                                    ///< Frames (frame 0 is now).
+  MapOverlay f[ANIM_MAX_FRAMES];
 };
 
 /** @brief The Lights page (from GET /api/lights). */
@@ -160,18 +183,21 @@ struct LightsData {
 };
 
 /** @brief What a button asked for. */
-enum UiActionKind { ACT_NONE, ACT_CAR_FULL, ACT_CAR_SMART, ACT_BOOST, ACT_BOOST_CANCEL, ACT_MAP_FRAME, ACT_LIGHT };
+enum UiActionKind { ACT_NONE, ACT_CAR_FULL, ACT_CAR_SMART, ACT_BOOST, ACT_BOOST_CANCEL, ACT_LIGHT };
 
 /** @brief A queued button press for main.cpp to carry out. */
 struct UiAction {
   UiActionKind kind;  ///< What to do.
   float temp;         ///< ACT_BOOST: chosen temperature (NAN = Home Assistant's own boost script).
                       ///< ACT_LIGHT: 1 to turn on, 0 to turn off.
-  int minutes;        ///< ACT_BOOST: chosen length. ACT_MAP_FRAME: frame wanted. ACT_LIGHT: which light.
+  int minutes;        ///< ACT_BOOST: chosen length. ACT_LIGHT: which light.
 };
 
-/** @brief Show a map frame (main.cpp fetched it into @p m, which must stay valid). */
+/** @brief Show the map's fixed layers and now (main.cpp keeps @p m valid). */
 void ui_map(const MapData *m);
+
+/** @brief Give the map the forecast to play (main.cpp keeps @p a valid; NULL stops it). */
+void ui_map_anim(const MapAnim *a);
 
 /** @brief Show the lights. */
 void ui_lights(const LightsData &l);

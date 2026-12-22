@@ -7,16 +7,21 @@ the home's Tempest weather station and its forecast say. It gets the data from
 
 | Page | What it shows |
 |---|---|
-| **Now** | Weather picture (moon after dark), temperature, feels-like, today's high and low, rain today (or lightning), sunrise/sunset and UV, humidity, pressure and its trend, top gust today, and a wind compass with speed, gust and direction |
-| **Forecast** | The Weather Station's most important message (scrolling), the next 12 hours as a temperature line over rain bars, and 4 days of pictures, highs/lows, rain and gusts |
+| **Now** | Weather picture, temperature, feels-like, high/low, rain, sun, UV, humidity, pressure trend, gusts, wind compass |
+| **Forecast** | The weather station's top message, the next 12 hours, 4 days |
+| **Pressure** | Isobar map around home with rain radar, then a 48-hour forecast that plays by itself with estimated fronts; pressure now and its trend |
+| **Car** | The plugged-in car in its own shape and colour, charging state, **Charge now** / **Back to smart** |
+| **Heating** | Indoor temperature, thermostat, **Boost** with a chosen temperature and length, **Cancel** |
+| **Lights** | Big on/off buttons for lights chosen in LumaBoard |
 
-The pages change every 15 seconds; swipe to change them yourself (it then
-waits a minute before changing again). It flips itself when stood upside down.
-The screen follows LumaBoard's night schedule (Settings > Display on the
-board); a tap wakes it for a few minutes.
+Swipe left or right to go round the pages in either direction; they also move
+on every 15 seconds unless the screen was touched in the last minute. It flips
+itself when stood upside down and follows LumaBoard's night schedule (a tap
+wakes it).
 
-Car charging and energy pages are planned next (see
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#adding-a-page)).
+**Full documentation, with architecture (C4), sequence and hardware diagrams,
+the API reference and the Doxygen code reference:
+<https://markbac.github.io/lumastrip/>** (source in [docs/](docs/)).
 
 ## Hardware
 
@@ -65,25 +70,32 @@ The ESP32 keeps these in its own flash and reconnects on every start.
 
 ## LumaBoard side
 
-The strip reads one endpoint, `GET /api/strip`, about 1.6 KB of JSON. It is in
-LumaBoard's `strip.py`, which reads the Weather Station's `/api/now` and
-`/api/forecast` (the forecast corrected with the station's own history) and
-converts everything to the board's units. Every field is described in
-[docs/API.md](docs/API.md); how the parts fit together is in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The strip reads `GET /api/strip`, `/api/strip/map`, `/api/strip/anim`,
+`/api/car`, `/api/heating` and `/api/lights`, and posts button presses to
+`/api/car/max-charge`, `/api/heating/boost` and `/api/lights/set`. Every field
+is in [docs/api.md](docs/api.md).
 
-## Code documentation
+## Docs
 
-The source has Doxygen comments. To make the HTML pages:
+```powershell
+pip install mkdocs-material
+```
+
+```powershell
+mkdocs serve
+```
 
 ```powershell
 doxygen Doxyfile
 ```
 
-They go in `docs/html/` (not committed).
+The site builds into `site/` and the code reference into `build/doxygen/html`
+(neither is committed); GitHub Actions publishes both on every push to `main`.
 
 ## Licence
 
 Own code: MIT. The files in `src/board/` and the display set-up in
 `src/display.c` come from Waveshare's examples and Espressif's components,
-under the Apache License 2.0; see [NOTICE](NOTICE).
+under the Apache License 2.0; see [NOTICE](NOTICE). Map data: Natural Earth
+(public domain), RainViewer radar, Open-Meteo forecasts (all through
+LumaBoard).
