@@ -10,6 +10,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "car_shapes.h"
 #include "ui.h"
 #include "ui_common.h"
 
@@ -20,103 +21,72 @@ static HeatData heat; ///< Last heating state shown.
 
 static lv_obj_t *car_pic, *car_name, *car_words, *car_big, *car_mode, *car_btn, *car_help;
 
-/** @brief A side-on car outline on a 100 x 44 grid (facing left), wheels centred at y = 32. */
-struct CarShape {
-  const char *match[3];  ///< Any of these in the charger's car name picks this shape.
-  int nBody;
-  int8_t body[12][2];    ///< Outline, clockwise from the bottom of the front bumper.
-  int8_t front[4][2];    ///< Front side window.
-  int nRear;
-  int8_t rear[5][2];     ///< Rear side window (behind the pillar).
-  int8_t wx[2];          ///< Wheel centres.
+/**
+ * @brief A car drawn from its traced side profile (car_shapes.h, made by
+ *        tools/trace_car.py from side photos): runs of body and glass on a
+ *        150 x 66 grid, wheels drawn on top.
+ */
+struct CarLook {
+  const char *match[3];       ///< Any of these in the charger's car name picks this car.
+  const uint8_t (*runs)[4];   ///< y, x0, x1, kind (1 body, 2 glass).
+  int nRuns;
+  uint32_t paint;             ///< Body colour.
+  uint8_t wx[2];              ///< Wheel centres (canvas x).
+  uint8_t r;                  ///< Wheel radius (canvas pixels).
 };
 
-// Simplified silhouettes (outline and windows only, no badges or styling details).
-static const CarShape SHAPES[] = {
-    // Q8 e-tron Sportback, traced from a side photo: coupe roof falling to a short tail.
-    {{"Q8", "e-tron", nullptr}, 12,
-     {{0, 34}, {1, 23}, {4, 21}, {26, 16}, {31, 15}, {45, 7}, {64, 6}, {78, 8}, {92, 13}, {97, 14}, {99, 21}, {99, 33}},
-     {{35, 16}, {52, 8}, {54, 8}, {54, 16}}, 5, {{56, 16}, {56, 8}, {72, 9}, {84, 13}, {78, 15}}, {17, 80}},
-    // Enyaq, traced from a side photo: long raked windscreen, flat roof with a
-    // spoiler, window line rising to the rear.
-    {{"Enyaq", nullptr, nullptr}, 12,
-     {{2, 34}, {1, 27}, {2, 20}, {26, 14}, {46, 6}, {61, 5}, {82, 6}, {93, 8}, {97, 15}, {99, 23}, {99, 31}, {97, 34}},
-     {{30, 16}, {48, 7}, {55, 7}, {55, 16}}, 5, {{57, 16}, {57, 7}, {75, 7}, {90, 10}, {88, 15}}, {19, 80}},
-    // Elroq, traced from a side photo: compact SUV, short overhangs, high flat roof.
-    {{"Elroq", nullptr, nullptr}, 12,
-     {{0, 35}, {0, 30}, {1, 20}, {7, 17}, {24, 14}, {46, 4}, {58, 3}, {85, 4}, {93, 6}, {97, 14}, {100, 25}, {99, 34}},
-     {{32, 14}, {50, 5}, {56, 5}, {57, 13}}, 5, {{59, 13}, {59, 5}, {78, 5}, {85, 10}, {82, 12}}, {17, 84}},
-    // Anything else: a generic hatchback.
-    {{nullptr, nullptr, nullptr}, 9,
-     {{3, 33}, {2, 25}, {8, 20}, {28, 17}, {38, 8}, {72, 8}, {92, 15}, {98, 20}, {98, 33}},
-     {{41, 17}, {45, 10}, {59, 10}, {59, 17}}, 4, {{62, 17}, {62, 10}, {71, 10}, {84, 17}}, {20, 80}},
+#define RUNS(a) a, (int)(sizeof a / sizeof a[0])
+static const CarLook LOOKS[] = {
+    {{"Q8", "e-tron", nullptr}, RUNS(CAR_Q8), 0xc3c8cd, {25, 120}, 12},          // silver
+    {{"Enyaq", nullptr, nullptr}, RUNS(CAR_ENYAQ), 0x5f6b45, {28, 120}, 13},     // olive green
+    {{"Elroq", nullptr, nullptr}, RUNS(CAR_ELROQ), 0x6e767c, {25, 126}, 13},     // steel grey
 };
+#define CAR_WHEEL_Y 48  ///< Wheel centre line on the canvas (grid y 32 x 1.5).
 
-/** @brief The shape for the charger's car name (e.g. "Audi Q8 e-tron (2023-)"). */
-static const CarShape &shape_for(const char *name) {
-  const int n = sizeof SHAPES / sizeof SHAPES[0];
-  for (int k = 0; k < n - 1; k++)
-    for (const char *m : SHAPES[k].match)
-      if (m && strstr(name, m)) return SHAPES[k];
-  return SHAPES[n - 1];
+/** @brief The look for the charger's car name (e.g. "Audi Q8 e-tron Sportback"); the first if none match. */
+static const CarLook &look_for(const char *name) {
+  for (const CarLook &l : LOOKS)
+    for (const char *m : l.match)
+      if (m && strstr(name, m)) return l;
+  return LOOKS[0];
 }
 
-/** @brief Fill a polygon (any shape) with horizontal lines, scaled from the 100 x 40 grid. */
-static void fill_poly(lv_draw_ctx_t *ctx, const int8_t (*p)[2], int n, int ox, int oy, float sc, lv_color_t c) {
-  float ymin = 1e9, ymax = -1e9;
-  for (int i = 0; i < n; i++) ymin = fminf(ymin, p[i][1]), ymax = fmaxf(ymax, p[i][1]);
-  for (int py = (int)(ymin * sc); py <= (int)(ymax * sc); py++) {
-    float y = (py + 0.5f) / sc, xs[16];
-    int nx = 0;
-    for (int i = 0; i < n && nx < 16; i++) {
-      const int8_t *a = p[i], *b = p[(i + 1) % n];
-      if ((a[1] <= y && y < b[1]) || (b[1] <= y && y < a[1])) xs[nx++] = a[0] + (y - a[1]) * (b[0] - a[0]) / (float)(b[1] - a[1]);
-    }
-    for (int i = 1; i < nx; i++)  // sort (few points)
-      for (int j = i; j > 0 && xs[j] < xs[j - 1]; j--) {
-        float t = xs[j];
-        xs[j] = xs[j - 1];
-        xs[j - 1] = t;
-      }
-    for (int i = 0; i + 1 < nx; i += 2) {
-      lv_area_t r = {(lv_coord_t)(ox + xs[i] * sc), (lv_coord_t)(oy + py), (lv_coord_t)(ox + xs[i + 1] * sc), (lv_coord_t)(oy + py)};
-      lv_draw_rect_dsc_t d;
-      lv_draw_rect_dsc_init(&d);
-      d.bg_color = c;
-      lv_draw_rect(ctx, &d, &r);
-    }
-  }
-}
-
-/** @brief Draw callback: the plugged-in car's outline, teal with a bolt while charging. */
+/** @brief Draw callback: the plugged-in car in its own colour, with a bolt while charging. */
 static void car_draw(lv_event_t *e) {
   lv_obj_t *obj = lv_event_get_target(e);
   lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
   lv_area_t a;
   lv_obj_get_coords(obj, &a);
-  const CarShape &s = shape_for(car.car);
-  float sc = lv_area_get_width(&a) / 100.0f;
-  int ox = a.x1, oy = a.y1 + 14;
-  lv_color_t c = car.charging ? C_WIND : (strcmp(car.status, "unplugged") ? C_CLOUD : C_STORM);
-  fill_poly(ctx, s.body, s.nBody, ox, oy, sc, c);
-  fill_poly(ctx, s.front, 4, ox, oy, sc, C_BG);
-  fill_poly(ctx, s.rear, s.nRear, ox, oy, sc, C_BG);
+  const CarLook &l = look_for(car.car);
+  int ox = a.x1, oy = a.y1 + 18;
+  bool dim = !strcmp(car.status, "unplugged");
+  lv_color_t paint = lv_color_hex(l.paint), glass = lv_color_hex(0x1a2128);
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.bg_opa = dim ? LV_OPA_60 : LV_OPA_COVER;
+  for (int k = 0; k < l.nRuns; k++) {
+    const uint8_t *r = l.runs[k];
+    lv_area_t box = {(lv_coord_t)(ox + r[1]), (lv_coord_t)(oy + r[0]), (lv_coord_t)(ox + r[2]), (lv_coord_t)(oy + r[0])};
+    d.bg_color = r[3] == 2 ? glass : paint;
+    lv_draw_rect(ctx, &d, &box);
+  }
   for (int w = 0; w < 2; w++) {
-    int cx = ox + s.wx[w] * sc, cy = oy + 32 * sc;
-    ui_dot(ctx, cx, cy, 10 * sc, C_BG);
-    ui_dot(ctx, cx, cy, 8 * sc, C_STORM);
-    ui_dot(ctx, cx, cy, 3.5f * sc, C_DIM);
+    int cx = ox + l.wx[w], cy = oy + CAR_WHEEL_Y;
+    ui_dot(ctx, cx, cy, l.r + 2, C_BG);
+    ui_dot(ctx, cx, cy, l.r, lv_color_hex(0x16181b));
+    ui_dot(ctx, cx, cy, l.r * 62 / 100, lv_color_hex(0x969ca2));
+    ui_dot(ctx, cx, cy, l.r / 5 + 1, lv_color_hex(0x3c4046));
   }
   if (car.charging) {
-    int bx = ox + 55 * sc, by = oy + 14 * sc;
+    int bx = ox + 78, by = oy + 22;
     lv_point_t p[6] = {{(lv_coord_t)(bx + 4), (lv_coord_t)(by - 2)}, {(lv_coord_t)(bx - 10), (lv_coord_t)(by + 16)},
                        {(lv_coord_t)(bx - 1), (lv_coord_t)(by + 16)}, {(lv_coord_t)(bx - 6), (lv_coord_t)(by + 32)},
                        {(lv_coord_t)(bx + 10), (lv_coord_t)(by + 12)}, {(lv_coord_t)(bx + 1), (lv_coord_t)(by + 12)}};
-    lv_draw_rect_dsc_t d;
-    lv_draw_rect_dsc_init(&d);
-    d.bg_color = C_SUN;
-    d.bg_opa = LV_OPA_COVER;
-    lv_draw_polygon(ctx, &d, p, 6);
+    lv_draw_rect_dsc_t b;
+    lv_draw_rect_dsc_init(&b);
+    b.bg_color = C_SUN;
+    b.bg_opa = LV_OPA_COVER;
+    lv_draw_polygon(ctx, &b, p, 6);
   }
 }
 
@@ -124,7 +94,7 @@ static void car_draw(lv_event_t *e) {
 static void car_pressed(lv_event_t *e) { ui_queue(car.maxCharge ? ACT_CAR_SMART : ACT_CAR_FULL); }
 
 void ui_build_car(lv_obj_t *p) {
-  car_pic = ui_canvas(p, 8, 20, 150, 110, car_draw);
+  car_pic = ui_canvas(p, 8, 20, 152, 110, car_draw);
   car_name = ui_centered(p, &lv_font_montserrat_14, C_DIM, 0, 140, 166);
   lv_label_set_long_mode(car_name, LV_LABEL_LONG_DOT);
   ui_label(p, &lv_font_montserrat_12, C_DIM, 176, 10, "CAR CHARGING");
