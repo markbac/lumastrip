@@ -9,27 +9,27 @@ expander and USB-C.
 
 ```mermaid
 flowchart LR
-    USB["USB-C<br/>power + serial"] --- MCU
     subgraph Board["ESP32-S3-Touch-LCD-3.49 V2"]
-        MCU["ESP32-S3<br/>16 MB flash, 8 MB PSRAM<br/>Wi-Fi 2.4 GHz"]
+        USB["USB-C<br/>power + serial"]
+        BOOT["BOOT button<br/>GPIO0"]
+        MCU["<b>ESP32-S3</b><br/>16 MB flash, 8 MB PSRAM<br/>Wi-Fi 2.4 GHz"]
         LCD["AXS15231B panel<br/>172 x 640"]
         TP["AXS15231B touch<br/>I2C 0x3B"]
         IMU["QMI8658<br/>accelerometer, I2C 0x6B"]
         RTC["PCF85063 clock<br/>I2C 0x51 (unused)"]
         EXP["TCA9554<br/>IO expander"]
         BL["Backlight"]
-        BOOT["BOOT button<br/>GPIO0"]
     end
-    MCU -- "QSPI 40 MHz<br/>CS 9, CLK 10, D0-D3 11-14" --> LCD
-    LCD -- "TE 21" --> MCU
+    USB --- MCU
+    BOOT --> MCU
+    MCU <-- "QSPI 40 MHz: CS 9, CLK 10, D0-D3 11-14<br/>TE 21 back to the ESP32" --> LCD
     MCU -- "I2C1: SDA 17, SCL 18" --- TP
     MCU -- "I2C0: SDA 47, SCL 48" --- IMU
-    MCU --- RTC
-    MCU --- EXP
+    MCU -- "I2C0" --- RTC
+    MCU -- "I2C0" --- EXP
     EXP -- "EXIO5 LCD reset" --> LCD
     EXP -- "EXIO1 BL_EN" --> BL
-    MCU -- "GPIO42 PWM<br/>(active low)" --> BL
-    BOOT --> MCU
+    MCU -- "GPIO42 PWM (active low)" --> BL
 ```
 
 ## Pins (V2)
