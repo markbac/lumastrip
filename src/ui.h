@@ -2,11 +2,19 @@
  * @file ui.h
  * @brief The LumaStrip screens (LVGL 8, 640x172 landscape).
  *
- * Two pages in a tile view that the user can swipe between:
+ * Five pages in a loop; swipe left for the next, right for the previous, and
+ * the last page leads back to the first (both ways):
  *  - **Now**: weather picture, temperature, feels-like, high/low, rain today,
  *    sunrise/sunset, humidity, pressure trend, top gust and a wind compass.
  *  - **Forecast**: the Weather Station's top message, the next 12 hours
  *    (temperature line over rain bars) and the next 4 days.
+ *  - **Pressure**: a barometer dial and the last 24 h / next 48 h of pressure.
+ *  - **Car**: which car is on the charger, what it is doing, Charge now.
+ *  - **Heating**: indoor temperature, thermostat, and a boost with chosen
+ *    temperature and time (or cancel).
+ *
+ * Buttons don't make network calls themselves (they run in the LVGL task):
+ * they queue a UiAction that main.cpp picks up with ui_take_action().
  *
  * All functions here change LVGL objects: call them with display_lock() held.
  */
@@ -59,7 +67,110 @@ struct StripData {
   Day days[4];                   ///< Today and the next 3 days.
   int nd;                        ///< How many of days[] are filled.
   char note[140];                ///< Most important Weather Station message.
+  bool hasPressure;              ///< false when the station sent no pressure.
+  float pNow;                    ///< Pressure now, hPa.
+  float pChange3h;               ///< Change over the last 3 hours, hPa.
+  float pPast[24];               ///< Hourly readings, oldest first, newest last.
+  int nPast;                     ///< How many of pPast[] are filled.
+  float pNext[48];               ///< Hourly forecast after now.
+  int nNext;                     ///< How many of pNext[] are filled.
 };
+
+/** @brief The car charger, from LumaBoard's GET /api/car. */
+struct CarData {
+  bool known;        ///< A reply has arrived.
+  bool configured;   ///< Car charging is set up in LumaBoard.
+  char error[96];    ///< Problem reaching the charger app, or "".
+  char status[20];   ///< unplugged, plugged_in, charging, paused, finished, pending_approval.
+  char words[48];    ///< Status in words, e.g. "Charging at 7.2 kW".
+  char car[40];      ///< Ohme profile name, e.g. "Skoda Elroq (2024-2026)".
+  char mode[20];     ///< smart_charge, max_charge, ...
+  bool maxCharge;    ///< Charging at full speed now.
+  bool canStart;     ///< "Charge now" would do something.
+  bool canSwitch;    ///< Switching between smart and full speed is possible.
+  bool charging;     ///< Power is flowing.
+  float kw;          ///< Charging power.
+};
+
+/** @brief The heating, from LumaBoard's GET /api/heating (Home Assistant). */
+struct HeatData {
+  bool known;        ///< A reply has arrived.
+  bool configured;   ///< Heating is set up in LumaBoard.
+  char error[96];    ///< Problem reaching Home Assistant, or "".
+  char mode[8];      ///< heat or off.
+  bool heating;      ///< The boiler is firing now.
+  bool eco;          ///< Thermostat in eco mode (boost refused).
+  bool boost;        ///< A boost is running.
+  char ends[6];      ///< When the boost ends, local "HH:MM".
+  bool canBoost;     ///< A boost can be started.
+  bool canCancel;    ///< A running boost can be cancelled.
+  bool canChoose;    ///< Temperature and time can be chosen.
+  float current;     ///< Indoor temperature.
+  float target;      ///< Thermostat set point.
+  float previous;    ///< Set point to go back to after the boost (NAN if none).
+  float minT, maxT;  ///< Allowed boost temperatures.
+};
+
+/// @name Isobar map limits (see GET /api/strip/map)
+/// @{
+#define MAP_PX_W 392         ///< Map width in pixels.
+#define MAP_PX_H 172         ///< Map height in pixels.
+#define MAP_MAX_SPANS 1200   ///< Land runs (y, x0, x1).
+#define MAP_MAX_LINES 120    ///< Coast and isobar lines together.
+#define MAP_MAX_POINTS 6000  ///< Points in all lines together.
+#define MAP_MAX_ISOBARS 40   ///< Isobars (each one of the lines).
+/// @}
+
+/** @brief One frame of the isobar map, already in pixels (from GET /api/strip/map). */
+struct MapData {
+  bool ok;                               ///< A frame has arrived.
+  int frame, nFrames;                    ///< This frame and how many there are.
+  char label[32];                        ///< e.g. "+24 h, Wed 17:00".
+  char error[96];                        ///< Problem getting the forecast ("" if none).
+  int16_t homeX, homeY;                  ///< Home marker (-1 if none).
+  int nSpans;                            ///< Land runs in @c spans.
+  int16_t spans[MAP_MAX_SPANS][3];       ///< y, x0, x1.
+  int nLines;                            ///< Lines in @c lineStart.
+  int nCoast;                            ///< The first nCoast lines are coast, the rest isobars.
+  int16_t lineStart[MAP_MAX_LINES + 1];  ///< Index of each line's first point in @c pts.
+  int16_t level[MAP_MAX_ISOBARS];        ///< hPa of each isobar (line nCoast + k).
+  int nPts;                              ///< Points used in @c pts.
+  int16_t pts[MAP_MAX_POINTS][2];        ///< x, y.
+  int nCentres;                          ///< High/low centres.
+  struct {
+    char kind;                           ///< 'H' or 'L'.
+    int16_t x, y, hpa;
+  } centres[6];
+};
+
+/** @brief The Lights page (from GET /api/lights). */
+struct LightsData {
+  bool known;           ///< A reply has arrived.
+  bool configured;      ///< Lights are set up in LumaBoard.
+  char error[96];       ///< Problem ("" if none).
+  int n;                ///< Lights in the list (at most 6).
+  char id[6][48];       ///< Home Assistant entity, sent back to switch it.
+  char name[6][28];     ///< What to call it.
+  bool on[6];           ///< On now.
+  bool ok[6];           ///< Home Assistant could read it.
+};
+
+/** @brief What a button asked for. */
+enum UiActionKind { ACT_NONE, ACT_CAR_FULL, ACT_CAR_SMART, ACT_BOOST, ACT_BOOST_CANCEL, ACT_MAP_FRAME, ACT_LIGHT };
+
+/** @brief A queued button press for main.cpp to carry out. */
+struct UiAction {
+  UiActionKind kind;  ///< What to do.
+  float temp;         ///< ACT_BOOST: chosen temperature (NAN = Home Assistant's own boost script).
+                      ///< ACT_LIGHT: 1 to turn on, 0 to turn off.
+  int minutes;        ///< ACT_BOOST: chosen length. ACT_MAP_FRAME: frame wanted. ACT_LIGHT: which light.
+};
+
+/** @brief Show a map frame (main.cpp fetched it into @p m, which must stay valid). */
+void ui_map(const MapData *m);
+
+/** @brief Show the lights. */
+void ui_lights(const LightsData &l);
 
 /** @brief Build both pages and the full-screen status box (shown at start). */
 void ui_init();
@@ -80,5 +191,24 @@ void ui_clock(const char *hhmm);
  */
 void ui_status(const char *msg);
 
-/** @brief Slide to the other page. */
+/** @brief Slide to the next page (wraps round). */
 void ui_next_page();
+
+/** @brief Show the car charger's state on the Car page. */
+void ui_car(const CarData &c);
+
+/** @brief Show the heating's state on the Heating page. */
+void ui_heat(const HeatData &h);
+
+/**
+ * @brief Take the button press waiting to be carried out, if any.
+ * @param[out] a Filled in when there is one.
+ * @return true if there was one (it is then cleared).
+ */
+bool ui_take_action(UiAction &a);
+
+/** @brief Show a short message over the page for 4 seconds (button results). */
+void ui_toast(const char *msg);
+
+/** @brief Show "Working..." on a page's button while an action runs. */
+void ui_busy(UiActionKind kind);

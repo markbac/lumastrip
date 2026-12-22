@@ -29,8 +29,7 @@
 
 static SemaphoreHandle_t lvgl_mux;   ///< Guards every LVGL call.
 static SemaphoreHandle_t flush_sem;  ///< Given by the SPI driver when a chunk has been sent.
-static uint16_t *dma_buf;  ///< Internal-RAM chunk the SPI DMA can read (64 panel rows).
-static uint16_t *rot_buf;  ///< Whole rotated frame in PSRAM.
+static uint16_t *dma_buf[2];  ///< Two internal-RAM strips (64 panel rows each) the SPI DMA reads in turn.
 static esp_io_expander_handle_t expander;  ///< TCA9554: backlight enable, LCD reset.
 static volatile uint32_t last_touch_ms;  ///< Time of the last touch, ms since boot.
 static volatile bool touch_pending;  ///< Set by a touch, cleared by display_take_touch().
@@ -52,39 +51,62 @@ static bool flush_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data
 static void tick(void *arg) { lv_tick_inc(TICK_MS); }
 
 /**
+ * @brief Rotate rows [@p j0, @p j0 + @p n) of the panel out of the landscape frame.
+ *
+ * Panel row j is landscape column x = j (or W-1-j when flipped); panel column i
+ * is landscape row H-1-i (or i when flipped). Looping over landscape rows on the
+ * outside reads the PSRAM frame in order, which keeps the cache busy with
+ * useful lines; the scattered writes land in fast internal RAM.
+ */
+static void rotate_chunk(const uint16_t *src, uint16_t *dst, int j0, int n) {
+  for (int i = 0; i < SCREEN_H; i++) {
+    const uint16_t *row = src + SCREEN_W * (flipped ? i : SCREEN_H - 1 - i);
+    uint16_t *out = dst + i;
+    if (flipped) {
+      const uint16_t *p = row + (SCREEN_W - 1 - j0);
+      for (int jj = 0; jj < n; jj++, out += SCREEN_H) *out = *p--;
+    } else {
+      const uint16_t *p = row + j0;
+      for (int jj = 0; jj < n; jj++, out += SCREEN_H) *out = *p++;
+    }
+  }
+}
+
+/**
  * @brief LVGL flush: rotate the 640x172 frame to the panel's 172x640 and send it.
  *
- * full_refresh is on, so @p color_map is always the whole frame. Rotating needs
- * whole frames, which is why partial refresh is not used. The frame goes out in
- * 64-row chunks through a DMA-capable buffer; each chunk waits for the last.
+ * full_refresh is on, so @p color_map is always the whole frame (the rotation
+ * needs whole frames). The panel gets it in 64-row strips through two DMA
+ * buffers that take turns: one strip is rotated while the other is on the wire.
+ * flush_sem counts free buffers (starts at 2; the SPI-done ISR gives one back).
  */
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_map) {
-  // Rotate the 640x172 frame to the panel's 172x640.
-  uint16_t *src = (uint16_t *)color_map;
-  uint32_t idx = 0;
-  if (flipped) {
-    for (uint16_t j = 0; j < SCREEN_W; j++)
-      for (uint16_t i = 0; i < SCREEN_H; i++) rot_buf[idx++] = src[SCREEN_W * i + (SCREEN_W - 1 - j)];
-  } else {
-    for (uint16_t j = 0; j < SCREEN_W; j++)
-      for (uint16_t i = 0; i < SCREEN_H; i++) rot_buf[idx++] = src[SCREEN_W * (SCREEN_H - i - 1) + j];
-  }
-
+  int64_t t0 = esp_timer_get_time();
+  const uint16_t *src = (const uint16_t *)color_map;
   esp_lcd_panel_handle_t panel = (esp_lcd_panel_handle_t)drv->user_data;
-  const int chunks = LVGL_FULL_BUFF_LEN / LVGL_DMA_BUFF_LEN;
-  const int rows = LCD_NOROT_VRES / chunks;
-  uint16_t *map = rot_buf;
-  int y = 0;
-  xSemaphoreGive(flush_sem);
-  for (int c = 0; c < chunks; c++) {
+  const int rows = LVGL_DMA_BUFF_LEN / 2 / LCD_NOROT_HRES;  // 64
+  int k = 0;
+  for (int y = 0; y < LCD_NOROT_VRES; y += rows, k ^= 1) {
+    int n = (LCD_NOROT_VRES - y) < rows ? (LCD_NOROT_VRES - y) : rows;
     xSemaphoreTake(flush_sem, portMAX_DELAY);
-    memcpy(dma_buf, map, LVGL_DMA_BUFF_LEN);
-    esp_lcd_panel_draw_bitmap(panel, 0, y, LCD_NOROT_HRES, y + rows, dma_buf);
-    y += rows;
-    map += LVGL_DMA_BUFF_LEN / 2;
+    rotate_chunk(src, dma_buf[k], y, n);
+    esp_lcd_panel_draw_bitmap(panel, 0, y, LCD_NOROT_HRES, y + n, dma_buf[k]);
   }
+  xSemaphoreTake(flush_sem, portMAX_DELAY);  // wait for both strips to finish
   xSemaphoreTake(flush_sem, portMAX_DELAY);
+  xSemaphoreGive(flush_sem);
+  xSemaphoreGive(flush_sem);
   lv_disp_flush_ready(drv);
+
+  // Frame time, now and then, for tuning (pio device monitor).
+  static int frames;
+  static int64_t total;
+  total += esp_timer_get_time() - t0;
+  if (++frames == 100) {
+    printf("flush: %d us per frame\n", (int)(total / frames));
+    frames = 0;
+    total = 0;
+  }
 }
 
 /**
@@ -156,7 +178,7 @@ void display_backlight(uint8_t level) {
 
 void display_init(void) {
   i2c_master_Init();
-  flush_sem = xSemaphoreCreateBinary();
+  flush_sem = xSemaphoreCreateCounting(2, 2);
 
   // Backlight off until the first frame is drawn.
   gpio_config_t bl = {.pin_bit_mask = 1ULL << EXAMPLE_PIN_NUM_BK_LIGHT, .mode = GPIO_MODE_OUTPUT,
@@ -187,7 +209,7 @@ void display_init(void) {
   io_config.dc_gpio_num = -1;
   io_config.spi_mode = 3;
   io_config.pclk_hz = 40 * 1000 * 1000;
-  io_config.trans_queue_depth = 10;
+  io_config.trans_queue_depth = 4;
   io_config.on_color_trans_done = flush_done;
   io_config.lcd_cmd_bits = 32;
   io_config.lcd_param_bits = 8;
@@ -223,11 +245,11 @@ void display_init(void) {
   ledc_channel_config(&ch);
 
   lv_init();
-  dma_buf = (uint16_t *)heap_caps_malloc(LVGL_DMA_BUFF_LEN, MALLOC_CAP_DMA);
-  rot_buf = (uint16_t *)heap_caps_malloc(LVGL_FULL_BUFF_LEN, MALLOC_CAP_SPIRAM);
+  dma_buf[0] = (uint16_t *)heap_caps_malloc(LVGL_DMA_BUFF_LEN, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  dma_buf[1] = (uint16_t *)heap_caps_malloc(LVGL_DMA_BUFF_LEN, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
   lv_color_t *b1 = (lv_color_t *)heap_caps_malloc(LVGL_FULL_BUFF_LEN, MALLOC_CAP_SPIRAM);
   lv_color_t *b2 = (lv_color_t *)heap_caps_malloc(LVGL_FULL_BUFF_LEN, MALLOC_CAP_SPIRAM);
-  assert(dma_buf && rot_buf && b1 && b2);
+  assert(dma_buf[0] && dma_buf[1] && b1 && b2);
 
   static lv_disp_draw_buf_t draw_buf;
   static lv_disp_drv_t disp_drv;

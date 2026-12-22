@@ -13,6 +13,7 @@
  */
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include "esp_heap_caps.h"
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -123,6 +124,16 @@ static bool parse(const String &body, StripData &d) {
     copy(o.i, sizeof o.i, y["i"]);
   }
   copy(d.note, sizeof d.note, doc["note"]);
+  JsonObjectConst pr = doc["pressure"];
+  d.hasPressure = !pr.isNull();
+  if (d.hasPressure) {
+    d.pNow = num(pr["now"]);
+    d.pChange3h = pr["change3h"] | 0.0f;
+    for (JsonVariantConst v : pr["past"].as<JsonArrayConst>())
+      if (d.nPast < 24) d.pPast[d.nPast++] = v.as<float>();
+    for (JsonVariantConst v : pr["next"].as<JsonArrayConst>())
+      if (d.nNext < 48) d.pNext[d.nNext++] = v.as<float>();
+  }
   return true;
 }
 
@@ -170,6 +181,270 @@ static void fetch() {
  * phone that joins it gets a page to pick the home network, type its password
  * and set the LumaBoard address. Blocks until connected.
  */
+/**
+ * @brief GET a LumaBoard JSON endpoint.
+ * @param path e.g. "/api/car".
+ * @param[out] doc The parsed reply.
+ * @return true on HTTP 200 with valid JSON.
+ */
+static bool get_json(const char *path, JsonDocument &doc) {
+  HTTPClient http;
+  http.setTimeout(20000);  // the car and heating calls go on to other services
+  http.begin(server + path);
+  int code = http.GET();
+  bool ok = code == 200 && !deserializeJson(doc, http.getString());
+  http.end();
+  if (!ok) Serial.printf("GET %s: %d\n", path, code);
+  return ok;
+}
+
+/**
+ * @brief POST JSON to LumaBoard and return its "message" (or a fallback).
+ * @param path e.g. "/api/heating/boost".
+ * @param body JSON text.
+ * @param[out] msg What to tell the user.
+ * @return true if LumaBoard said ok.
+ */
+static bool post_json(const char *path, const String &body, String &msg) {
+  HTTPClient http;
+  http.setTimeout(45000);
+  http.begin(server + path);
+  http.addHeader("Content-Type", "application/json");
+  int code = http.POST(body);
+  JsonDocument doc;
+  bool parsed = !deserializeJson(doc, http.getString());
+  http.end();
+  bool ok = parsed && (doc["ok"] | false);
+  msg = parsed ? String((const char *)(doc["message"] | doc["error"] | "")) : String();
+  if (!msg.length()) msg = ok ? "Done" : (code == 403 ? "LumaBoard didn't allow it from here" : "That didn't work (" + String(code) + ")");
+  return ok;
+}
+
+/** @brief "2026-12-22T17:49:31+00:00" to local "HH:MM" (Europe/London via the TZ set at start). */
+static void iso_to_local_hhmm(const char *iso, char *out, size_t n) {
+  out[0] = 0;
+  int Y, M, D, h, m, s, oh = 0, om = 0;
+  char sign = '+';
+  if (!iso || sscanf(iso, "%d-%d-%dT%d:%d:%d", &Y, &M, &D, &h, &m, &s) < 5) return;
+  const char *tz = strpbrk(iso + 19, "+-Z");
+  if (tz && *tz != 'Z') sscanf(tz, "%c%d:%d", &sign, &oh, &om);
+  // Days since 1970 for a civil date (Howard Hinnant's algorithm).
+  int y = Y - (M <= 2);
+  int era = (y >= 0 ? y : y - 399) / 400;
+  unsigned yoe = (unsigned)(y - era * 400);
+  unsigned doy = (153 * (M + (M > 2 ? -3 : 9)) + 2) / 5 + D - 1;
+  unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  long days = era * 146097L + (long)doe - 719468L;
+  time_t t = days * 86400L + h * 3600L + m * 60L + s - (sign == '-' ? -1 : 1) * (oh * 3600L + om * 60L);
+  struct tm lt;
+  localtime_r(&t, &lt);
+  strftime(out, n, "%H:%M", &lt);
+}
+
+static CarData car;
+static HeatData heat;
+
+/** @brief Fetch /api/car and show it. */
+static void fetch_car() {
+  JsonDocument doc;
+  CarData c = {};
+  c.known = true;
+  if (!get_json("/api/car", doc)) {
+    c.configured = true;
+    strlcpy(c.error, "Couldn't reach LumaBoard", sizeof c.error);
+  } else {
+    c.configured = doc["configured"] | false;
+    copy(c.error, sizeof c.error, doc["error"]);
+    copy(c.status, sizeof c.status, doc["status"]);
+    copy(c.words, sizeof c.words, doc["words"]);
+    copy(c.car, sizeof c.car, doc["car"]);
+    copy(c.mode, sizeof c.mode, doc["mode"]);
+    c.maxCharge = doc["maxCharge"] | false;
+    c.canStart = doc["canStart"] | false;
+    c.canSwitch = doc["canSwitch"] | false;
+    c.charging = doc["charging"] | false;
+    c.kw = doc["powerKw"] | 0.0f;
+  }
+  car = c;
+  if (display_lock(-1)) {
+    ui_car(car);
+    display_unlock();
+  }
+}
+
+/** @brief Fetch /api/heating and show it. */
+static void fetch_heat() {
+  JsonDocument doc;
+  HeatData h = {};
+  h.known = true;
+  h.previous = h.current = h.target = NAN;
+  h.minT = 12;
+  h.maxT = 25;
+  if (!get_json("/api/heating", doc)) {
+    h.configured = true;
+    strlcpy(h.error, "Couldn't reach LumaBoard", sizeof h.error);
+  } else {
+    h.configured = doc["configured"] | false;
+    copy(h.error, sizeof h.error, doc["error"]);
+    copy(h.mode, sizeof h.mode, doc["mode"]);
+    h.heating = doc["heating"] | false;
+    h.eco = doc["eco"] | false;
+    h.boost = doc["boost"] | false;
+    h.canBoost = doc["canBoost"] | false;
+    h.canCancel = doc["canCancel"] | false;
+    h.canChoose = doc["canChoose"] | false;
+    h.current = num(doc["current"]);
+    h.target = num(doc["target"]);
+    h.previous = num(doc["previous"]);
+    h.minT = doc["minTemp"] | 12.0f;
+    h.maxT = doc["maxTemp"] | 25.0f;
+    iso_to_local_hhmm(doc["boostEnds"] | "", h.ends, sizeof h.ends);
+  }
+  heat = h;
+  if (display_lock(-1)) {
+    ui_heat(heat);
+    display_unlock();
+  }
+}
+
+static MapData *map_data;     ///< Isobar map frame (in PSRAM, ~40 KB).
+static LightsData lights;
+
+/** @brief Fetch isobar map frame @p frame and show it. */
+static void fetch_map(int frame) {
+  if (!map_data) map_data = (MapData *)heap_caps_calloc(1, sizeof(MapData), MALLOC_CAP_SPIRAM);
+  if (!map_data) return;
+  char path[32];
+  snprintf(path, sizeof path, "/api/strip/map?f=%d", frame);
+  JsonDocument doc;
+  if (!get_json(path, doc)) return;
+  if (display_lock(-1)) {  // the UI reads map_data while drawing
+    MapData &m = *map_data;
+    m.frame = doc["f"] | 0;
+    m.nFrames = doc["frames"].as<JsonArrayConst>().size();
+    copy(m.label, sizeof m.label, doc["label"]);
+    copy(m.error, sizeof m.error, doc["error"]);
+    JsonArrayConst home = doc["home"];
+    m.homeX = home.isNull() ? -1 : (int16_t)home[0];
+    m.homeY = home.isNull() ? -1 : (int16_t)home[1];
+    m.nSpans = 0;
+    for (JsonArrayConst row : doc["land"].as<JsonArrayConst>()) {
+      int y = row[0];
+      for (size_t i = 1; i + 1 < row.size() && m.nSpans < MAP_MAX_SPANS; i += 2) {
+        m.spans[m.nSpans][0] = y;
+        m.spans[m.nSpans][1] = row[i];
+        m.spans[m.nSpans][2] = row[i + 1];
+        m.nSpans++;
+      }
+    }
+    m.nLines = m.nPts = 0;
+    auto add_line = [&](JsonArrayConst flat) {
+      if (m.nLines >= MAP_MAX_LINES || m.nPts + (int)flat.size() / 2 > MAP_MAX_POINTS) return false;
+      m.lineStart[m.nLines++] = m.nPts;
+      for (size_t i = 0; i + 1 < flat.size(); i += 2) {
+        m.pts[m.nPts][0] = flat[i];
+        m.pts[m.nPts][1] = flat[i + 1];
+        m.nPts++;
+      }
+      m.lineStart[m.nLines] = m.nPts;
+      return true;
+    };
+    for (JsonArrayConst c : doc["coast"].as<JsonArrayConst>()) add_line(c);
+    m.nCoast = m.nLines;
+    for (JsonObjectConst iso : doc["isobars"].as<JsonArrayConst>()) {
+      if (m.nLines - m.nCoast >= MAP_MAX_ISOBARS) break;
+      int k = m.nLines - m.nCoast;
+      if (add_line(iso["pts"])) m.level[k] = iso["p"] | 0;
+    }
+    m.nCentres = 0;
+    for (JsonArrayConst c : doc["centres"].as<JsonArrayConst>()) {
+      if (m.nCentres >= 6) break;
+      const char *kind = c[0] | "L";
+      m.centres[m.nCentres++] = {kind[0], (int16_t)(c[1] | 0), (int16_t)(c[2] | 0), (int16_t)(c[3] | 0)};
+    }
+    m.ok = true;
+    ui_map(map_data);
+    display_unlock();
+  }
+}
+
+/** @brief Fetch /api/lights and show them. */
+static void fetch_lights() {
+  JsonDocument doc;
+  LightsData l = {};
+  l.known = true;
+  if (!get_json("/api/lights", doc)) {
+    l.configured = true;
+    strlcpy(l.error, "Couldn't reach LumaBoard", sizeof l.error);
+  } else {
+    l.configured = doc["configured"] | false;
+    copy(l.error, sizeof l.error, doc["error"]);
+    for (JsonObjectConst x : doc["lights"].as<JsonArrayConst>()) {
+      if (l.n >= 6) break;
+      copy(l.id[l.n], sizeof l.id[0], x["id"]);
+      copy(l.name[l.n], sizeof l.name[0], x["name"]);
+      l.on[l.n] = x["on"] | false;
+      l.ok[l.n] = x["ok"] | false;
+      l.n++;
+    }
+  }
+  lights = l;
+  if (display_lock(-1)) {
+    ui_lights(lights);
+    display_unlock();
+  }
+}
+
+/** @brief Carry out a button press from the Car or Heating page. */
+static void run_action(const UiAction &a) {
+  if (a.kind == ACT_MAP_FRAME) {
+    fetch_map(a.minutes);
+    return;
+  }
+  if (a.kind == ACT_LIGHT) {
+    String msg;
+    if (a.minutes >= 0 && a.minutes < lights.n) {
+      char body[96];
+      snprintf(body, sizeof body, "{\"entity\":\"%s\",\"on\":%s}", lights.id[a.minutes], a.temp > 0.5f ? "true" : "false");
+      if (!post_json("/api/lights/set", body, msg) && display_lock(-1)) {
+        ui_toast(msg.c_str());
+        display_unlock();
+      }
+    }
+    fetch_lights();
+    return;
+  }
+  if (display_lock(-1)) {
+    ui_busy(a.kind);
+    display_unlock();
+  }
+  String msg;
+  char body[80];
+  switch (a.kind) {
+    case ACT_CAR_FULL:
+    case ACT_CAR_SMART:
+      snprintf(body, sizeof body, "{\"enabled\":%s}", a.kind == ACT_CAR_FULL ? "true" : "false");
+      post_json("/api/car/max-charge", body, msg);
+      break;
+    case ACT_BOOST:
+      if (isnan(a.temp)) snprintf(body, sizeof body, "{\"on\":true}");
+      else snprintf(body, sizeof body, "{\"on\":true,\"temp\":%.1f,\"minutes\":%d}", a.temp, a.minutes);
+      post_json("/api/heating/boost", body, msg);
+      break;
+    case ACT_BOOST_CANCEL:
+      post_json("/api/heating/boost", "{\"on\":false}", msg);
+      break;
+    default:
+      return;
+  }
+  if (display_lock(-1)) {
+    ui_toast(msg.c_str());
+    display_unlock();
+  }
+  if (a.kind == ACT_CAR_FULL || a.kind == ACT_CAR_SMART) fetch_car();
+  else fetch_heat();
+}
+
 static void setup_wifi() {
   WiFiManager wm;
   WiFiManagerParameter p_server("server", "LumaBoard address", server.c_str(), 80);
@@ -270,7 +545,28 @@ void setup() {
 void loop() {
   uint32_t now = millis();
 
-  if (WiFi.status() == WL_CONNECTED && (int32_t)(now - next_fetch_ms) >= 0) fetch();
+  if (WiFi.status() == WL_CONNECTED && (int32_t)(now - next_fetch_ms) >= 0) {
+    fetch();
+    // Car and heating every other weather fetch (about every 2 minutes).
+    static bool odd;
+    if ((odd = !odd)) {
+      fetch_car();
+      fetch_heat();
+      fetch_lights();
+    }
+    // The map: at start, then every 30 minutes (back to "Now").
+    static uint32_t map_ms;
+    if (!map_ms || now - map_ms > 30 * 60 * 1000UL) {
+      map_ms = now ? now : 1;
+      fetch_map(0);
+    }
+  }
+
+  UiAction act;
+  if (ui_take_action(act)) {
+    last_page_ms = now;
+    run_action(act);
+  }
 
   static uint32_t last_clock = 0;
   if (now - last_clock >= 1000) {
