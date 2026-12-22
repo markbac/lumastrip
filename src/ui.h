@@ -119,6 +119,7 @@ struct HeatData {
 #define MAP_MAX_LINES 120    ///< Coast and isobar lines together.
 #define MAP_MAX_POINTS 6000  ///< Points in all lines together.
 #define MAP_MAX_ISOBARS 40   ///< Isobars (each one of the lines).
+#define MAP_MAX_RAIN 3000    ///< Radar runs (y, x0, x1, strength).
 /// @}
 
 /** @brief One frame of the isobar map, already in pixels (from GET /api/strip/map). */
@@ -136,6 +137,9 @@ struct MapData {
   int16_t level[MAP_MAX_ISOBARS];        ///< hPa of each isobar (line nCoast + k).
   int nPts;                              ///< Points used in @c pts.
   int16_t pts[MAP_MAX_POINTS][2];        ///< x, y.
+  int nRain;                             ///< Radar runs in @c rain (Now frame only).
+  int16_t rain[MAP_MAX_RAIN][4];         ///< y, x0, x1, strength 1 (drizzle) .. 5 (very heavy).
+  char radar[24];                        ///< e.g. "Radar 17:30" ("" if none).
   int nCentres;                          ///< High/low centres.
   struct {
     char kind;                           ///< 'H' or 'L'.

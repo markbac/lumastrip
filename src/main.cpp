@@ -356,6 +356,18 @@ static void fetch_map(int frame) {
       int k = m.nLines - m.nCoast;
       if (add_line(iso["pts"])) m.level[k] = iso["p"] | 0;
     }
+    m.nRain = 0;
+    for (JsonArrayConst row : doc["rain"].as<JsonArrayConst>()) {
+      int y = row[0];
+      for (size_t i = 1; i + 2 < row.size() && m.nRain < MAP_MAX_RAIN; i += 3) {
+        m.rain[m.nRain][0] = y;
+        m.rain[m.nRain][1] = row[i];
+        m.rain[m.nRain][2] = row[i + 1];
+        m.rain[m.nRain][3] = row[i + 2];
+        m.nRain++;
+      }
+    }
+    copy(m.radar, sizeof m.radar, doc["radarLabel"]);
     m.nCentres = 0;
     for (JsonArrayConst c : doc["centres"].as<JsonArrayConst>()) {
       if (m.nCentres >= 6) break;
@@ -554,9 +566,9 @@ void loop() {
       fetch_heat();
       fetch_lights();
     }
-    // The map: at start, then every 30 minutes (back to "Now").
+    // The map: at start, then every 10 minutes (back to "Now", with fresh radar).
     static uint32_t map_ms;
-    if (!map_ms || now - map_ms > 30 * 60 * 1000UL) {
+    if (!map_ms || now - map_ms > 10 * 60 * 1000UL) {
       map_ms = now ? now : 1;
       fetch_map(0);
     }

@@ -6,7 +6,7 @@
  * the band a barometer would show (Stormy ... Very dry) and a line of the last
  * 24 hours (station, teal) and next 48 hours (forecast, orange).
  * The map (north-west England: land, sea, coast, isobars every hPa, highs
- * and lows, home) comes ready-made in pixels from GET /api/strip/map and is
+ * and lows, home, and rain radar on the Now frame) comes ready-made in pixels from GET /api/strip/map and is
  * painted once into a canvas; tapping it steps Now, +12 h, +24 h, +48 h.
  */
 #include <stdio.h>
@@ -75,6 +75,14 @@ static void paint() {
     for (int x = M->spans[k][1]; x <= M->spans[k][2] && x < MAP_PX_W; x++)
       if (x >= 0) map_buf[y * MAP_PX_W + x] = LAND;
   }
+  static const lv_color_t RAIN[6] = {SEA, lv_color_hex(0x9aa4ae), lv_color_hex(0x3fd0ff), lv_color_hex(0x2f7dff),
+                                     lv_color_hex(0xa040ff), lv_color_hex(0xffd000)};
+  for (int k = 0; k < M->nRain; k++) {
+    int y = M->rain[k][0], lvl = M->rain[k][3];
+    if ((unsigned)y >= MAP_PX_H || lvl < 1 || lvl > 5) continue;
+    for (int x = M->rain[k][1]; x <= M->rain[k][2] && x < MAP_PX_W; x++)
+      if (x >= 0) map_buf[y * MAP_PX_W + x] = RAIN[lvl];
+  }
   for (int k = 0; k < M->nCoast; k++) polyline(k, COAST, false);
   int n_iso = M->nLines - M->nCoast, shown = 0;
   for (int k = 0; k < n_iso; k++) {
@@ -129,7 +137,9 @@ void ui_map(const MapData *m) {
   M = m;
   if (!map_buf || !m || !m->ok) return;
   paint();
-  lv_label_set_text(map_label, m->label);
+  char b[64];
+  snprintf(b, sizeof b, "%s%s%s", m->label, m->radar[0] ? "  " : "", m->radar);
+  lv_label_set_text(map_label, b);
   lv_label_set_text(map_hint, m->nFrames > 1 ? "Tap for later" : "");
   lv_label_set_text(map_err, m->error);
   lv_obj_invalidate(map_canvas);

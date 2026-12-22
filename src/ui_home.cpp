@@ -7,6 +7,7 @@
  * with ui_toast() and fetches the new state.
  */
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 #include "ui.h"
@@ -19,24 +20,94 @@ static HeatData heat; ///< Last heating state shown.
 
 static lv_obj_t *car_pic, *car_name, *car_words, *car_big, *car_mode, *car_btn, *car_help;
 
-/** @brief Draw callback: a side-on car, teal with a bolt while charging. */
+/** @brief A side-on car outline on a 100 x 44 grid (facing left), wheels centred at y = 32. */
+struct CarShape {
+  const char *match[3];  ///< Any of these in the charger's car name picks this shape.
+  int nBody;
+  int8_t body[12][2];    ///< Outline, clockwise from the bottom of the front bumper.
+  int8_t front[4][2];    ///< Front side window.
+  int nRear;
+  int8_t rear[5][2];     ///< Rear side window (behind the pillar).
+  int8_t wx[2];          ///< Wheel centres.
+};
+
+// Simplified silhouettes of the body shapes (no badges or styling details).
+static const CarShape SHAPES[] = {
+    // Large SUV, long bonnet, roof sloping gently to the tail.
+    {{"Q8", "e-tron", nullptr}, 11,
+     {{2, 33}, {1, 24}, {3, 19}, {26, 15}, {34, 14}, {46, 4}, {74, 4}, {91, 8}, {97, 14}, {99, 22}, {98, 33}},
+     {{37, 14}, {47, 6}, {60, 6}, {60, 14}}, 5, {{63, 14}, {63, 6}, {73, 6}, {88, 10}, {91, 14}}, {19, 80}},
+    // Mid-size SUV, flat roof, upright tail.
+    {{"Enyaq", nullptr, nullptr}, 11,
+     {{2, 33}, {1, 24}, {4, 18}, {24, 15}, {32, 14}, {45, 4}, {82, 4}, {95, 7}, {98, 14}, {99, 22}, {98, 33}},
+     {{35, 14}, {46, 6}, {62, 6}, {62, 14}}, 5, {{65, 14}, {65, 6}, {80, 6}, {92, 9}, {94, 14}}, {19, 81}},
+    // Compact SUV, short overhangs.
+    {{"Elroq", nullptr, nullptr}, 11,
+     {{7, 33}, {6, 24}, {9, 18}, {26, 15}, {33, 14}, {44, 4}, {77, 4}, {88, 6}, {92, 13}, {94, 22}, {93, 33}},
+     {{36, 14}, {45, 6}, {59, 6}, {59, 14}}, 5, {{62, 14}, {62, 6}, {75, 6}, {85, 8}, {88, 13}}, {22, 77}},
+    // Anything else: a generic hatchback.
+    {{nullptr, nullptr, nullptr}, 9,
+     {{3, 33}, {2, 25}, {8, 20}, {28, 17}, {38, 8}, {72, 8}, {92, 15}, {98, 20}, {98, 33}},
+     {{41, 17}, {45, 10}, {59, 10}, {59, 17}}, 4, {{62, 17}, {62, 10}, {71, 10}, {84, 17}}, {20, 80}},
+};
+
+/** @brief The shape for the charger's car name (e.g. "Audi Q8 e-tron (2023-)"). */
+static const CarShape &shape_for(const char *name) {
+  const int n = sizeof SHAPES / sizeof SHAPES[0];
+  for (int k = 0; k < n - 1; k++)
+    for (const char *m : SHAPES[k].match)
+      if (m && strstr(name, m)) return SHAPES[k];
+  return SHAPES[n - 1];
+}
+
+/** @brief Fill a polygon (any shape) with horizontal lines, scaled from the 100 x 40 grid. */
+static void fill_poly(lv_draw_ctx_t *ctx, const int8_t (*p)[2], int n, int ox, int oy, float sc, lv_color_t c) {
+  float ymin = 1e9, ymax = -1e9;
+  for (int i = 0; i < n; i++) ymin = fminf(ymin, p[i][1]), ymax = fmaxf(ymax, p[i][1]);
+  for (int py = (int)(ymin * sc); py <= (int)(ymax * sc); py++) {
+    float y = (py + 0.5f) / sc, xs[16];
+    int nx = 0;
+    for (int i = 0; i < n && nx < 16; i++) {
+      const int8_t *a = p[i], *b = p[(i + 1) % n];
+      if ((a[1] <= y && y < b[1]) || (b[1] <= y && y < a[1])) xs[nx++] = a[0] + (y - a[1]) * (b[0] - a[0]) / (float)(b[1] - a[1]);
+    }
+    for (int i = 1; i < nx; i++)  // sort (few points)
+      for (int j = i; j > 0 && xs[j] < xs[j - 1]; j--) {
+        float t = xs[j];
+        xs[j] = xs[j - 1];
+        xs[j - 1] = t;
+      }
+    for (int i = 0; i + 1 < nx; i += 2) {
+      lv_area_t r = {(lv_coord_t)(ox + xs[i] * sc), (lv_coord_t)(oy + py), (lv_coord_t)(ox + xs[i + 1] * sc), (lv_coord_t)(oy + py)};
+      lv_draw_rect_dsc_t d;
+      lv_draw_rect_dsc_init(&d);
+      d.bg_color = c;
+      lv_draw_rect(ctx, &d, &r);
+    }
+  }
+}
+
+/** @brief Draw callback: the plugged-in car's outline, teal with a bolt while charging. */
 static void car_draw(lv_event_t *e) {
   lv_obj_t *obj = lv_event_get_target(e);
   lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
   lv_area_t a;
   lv_obj_get_coords(obj, &a);
-  int x = a.x1, y = a.y1 + 30, w = lv_area_get_width(&a);
+  const CarShape &s = shape_for(car.car);
+  float sc = lv_area_get_width(&a) / 100.0f;
+  int ox = a.x1, oy = a.y1 + 14;
   lv_color_t c = car.charging ? C_WIND : (strcmp(car.status, "unplugged") ? C_CLOUD : C_STORM);
-  ui_box(ctx, x + w * 22 / 100, y, x + w * 72 / 100, y + 34, 16, c);        // cabin
-  ui_box(ctx, x + w * 26 / 100, y + 6, x + w * 46 / 100, y + 26, 6, C_BG);  // windows
-  ui_box(ctx, x + w * 50 / 100, y + 6, x + w * 67 / 100, y + 26, 6, C_BG);
-  ui_box(ctx, x + 4, y + 26, x + w - 4, y + 60, 14, c);                     // body
-  ui_dot(ctx, x + w * 25 / 100, y + 62, 15, C_BG);                          // wheels
-  ui_dot(ctx, x + w * 25 / 100, y + 62, 11, C_STORM);
-  ui_dot(ctx, x + w * 75 / 100, y + 62, 15, C_BG);
-  ui_dot(ctx, x + w * 75 / 100, y + 62, 11, C_STORM);
+  fill_poly(ctx, s.body, s.nBody, ox, oy, sc, c);
+  fill_poly(ctx, s.front, 4, ox, oy, sc, C_BG);
+  fill_poly(ctx, s.rear, s.nRear, ox, oy, sc, C_BG);
+  for (int w = 0; w < 2; w++) {
+    int cx = ox + s.wx[w] * sc, cy = oy + 32 * sc;
+    ui_dot(ctx, cx, cy, 10 * sc, C_BG);
+    ui_dot(ctx, cx, cy, 8 * sc, C_STORM);
+    ui_dot(ctx, cx, cy, 3.5f * sc, C_DIM);
+  }
   if (car.charging) {
-    int bx = x + w / 2, by = y + 30;
+    int bx = ox + 55 * sc, by = oy + 14 * sc;
     lv_point_t p[6] = {{(lv_coord_t)(bx + 4), (lv_coord_t)(by - 2)}, {(lv_coord_t)(bx - 10), (lv_coord_t)(by + 16)},
                        {(lv_coord_t)(bx - 1), (lv_coord_t)(by + 16)}, {(lv_coord_t)(bx - 6), (lv_coord_t)(by + 32)},
                        {(lv_coord_t)(bx + 10), (lv_coord_t)(by + 12)}, {(lv_coord_t)(bx + 1), (lv_coord_t)(by + 12)}};
