@@ -183,9 +183,20 @@ static void setup_wifi() {
     while (server.endsWith("/")) server.remove(server.length() - 1);
     prefs.putString("server", server);
   });
+  // After the phone saves new Wi-Fi details, restart rather than carry on
+  // from inside the setup page: the portal doesn't always hand control back
+  // cleanly, which left "Wi-Fi setup" on screen until a manual reset.
+  static bool saved = false;
+  wm.setSaveConfigCallback([]() { saved = true; });
+  wm.setBreakAfterConfig(true);
   wm.setConnectTimeout(30);
   status("Connecting to Wi-Fi...");
-  if (!wm.autoConnect(SETUP_AP)) ESP.restart();
+  bool ok = wm.autoConnect(SETUP_AP);
+  if (saved || !ok) {
+    status(saved ? "Saved. Restarting..." : "Wi-Fi failed. Restarting...");
+    delay(1500);
+    ESP.restart();
+  }
   server = prefs.getString("server", DEFAULT_SERVER);
 }
 
