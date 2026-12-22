@@ -1,0 +1,4 @@
+.pio/
+.vscode/
+docs/html/
+include/local_config.h

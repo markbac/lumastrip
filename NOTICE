@@ -1,0 +1,14 @@
+LumaStrip includes code from other projects under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0):
+
+- src/board/axs15231b, src/board/tca9554, src/board/touch:
+  Copyright Espressif Systems (Shanghai) CO LTD, as shipped in Waveshare's
+  ESP32-S3-Touch-LCD-3.49-V2 examples
+  (https://github.com/waveshareteam/ESP32-S3-Touch-LCD-3.49-V2).
+- src/board/i2c_bsp.c/.h, include/lv_conf.h and the panel set-up in
+  src/display.c: adapted from the same Waveshare examples. Changes: landscape
+  rotation with a 180-degree flip, brightness control, touch timestamps,
+  accelerometer access, and LVGL settings (fonts, theme, memory).
+
+LVGL (MIT), ArduinoJson (MIT) and WiFiManager (MIT) are fetched by
+PlatformIO at build time and are not part of this repository.

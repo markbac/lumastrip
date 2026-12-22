@@ -1,0 +1,24 @@
+# Doxygen settings for LumaStrip. Run `doxygen Doxyfile`; output goes to docs/html.
+PROJECT_NAME           = LumaStrip
+PROJECT_BRIEF          = "ESP32-S3 weather strip display for LumaBoard"
+OUTPUT_DIRECTORY       = docs
+CREATE_SUBDIRS         = NO
+INPUT                  = README.md docs/ARCHITECTURE.md docs/API.md src include
+FILE_PATTERNS          = *.c *.cpp *.h *.md
+RECURSIVE              = YES
+EXCLUDE                = include/local_config.h include/lv_conf.h src/board
+USE_MDFILE_AS_MAINPAGE = README.md
+MARKDOWN_SUPPORT       = YES
+EXTRACT_ALL            = YES
+EXTRACT_STATIC         = YES
+OPTIMIZE_OUTPUT_FOR_C  = NO
+SOURCE_BROWSER         = YES
+INLINE_SOURCES         = NO
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+GENERATE_TREEVIEW      = YES
+HTML_COLORSTYLE        = DARK
+GENERATE_LATEX         = NO
+HAVE_DOT               = NO
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = YES
