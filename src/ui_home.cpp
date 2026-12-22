@@ -31,20 +31,21 @@ struct CarShape {
   int8_t wx[2];          ///< Wheel centres.
 };
 
-// Simplified silhouettes of the body shapes (no badges or styling details).
+// Simplified silhouettes (outline and windows only, no badges or styling details).
 static const CarShape SHAPES[] = {
-    // Large SUV, long bonnet, roof sloping gently to the tail.
-    {{"Q8", "e-tron", nullptr}, 11,
-     {{2, 33}, {1, 24}, {3, 19}, {26, 15}, {34, 14}, {46, 4}, {74, 4}, {91, 8}, {97, 14}, {99, 22}, {98, 33}},
-     {{37, 14}, {47, 6}, {60, 6}, {60, 14}}, 5, {{63, 14}, {63, 6}, {73, 6}, {88, 10}, {91, 14}}, {19, 80}},
-    // Mid-size SUV, flat roof, upright tail.
-    {{"Enyaq", nullptr, nullptr}, 11,
-     {{2, 33}, {1, 24}, {4, 18}, {24, 15}, {32, 14}, {45, 4}, {82, 4}, {95, 7}, {98, 14}, {99, 22}, {98, 33}},
-     {{35, 14}, {46, 6}, {62, 6}, {62, 14}}, 5, {{65, 14}, {65, 6}, {80, 6}, {92, 9}, {94, 14}}, {19, 81}},
-    // Compact SUV, short overhangs.
-    {{"Elroq", nullptr, nullptr}, 11,
-     {{7, 33}, {6, 24}, {9, 18}, {26, 15}, {33, 14}, {44, 4}, {77, 4}, {88, 6}, {92, 13}, {94, 22}, {93, 33}},
-     {{36, 14}, {45, 6}, {59, 6}, {59, 14}}, 5, {{62, 14}, {62, 6}, {75, 6}, {85, 8}, {88, 13}}, {22, 77}},
+    // Q8 e-tron Sportback, traced from a side photo: coupe roof falling to a short tail.
+    {{"Q8", "e-tron", nullptr}, 12,
+     {{0, 34}, {1, 23}, {4, 21}, {26, 16}, {31, 15}, {45, 7}, {64, 6}, {78, 8}, {92, 13}, {97, 14}, {99, 21}, {99, 33}},
+     {{35, 16}, {52, 8}, {54, 8}, {54, 16}}, 5, {{56, 16}, {56, 8}, {72, 9}, {84, 13}, {78, 15}}, {17, 80}},
+    // Enyaq, traced from a side photo: long raked windscreen, flat roof with a
+    // spoiler, window line rising to the rear.
+    {{"Enyaq", nullptr, nullptr}, 12,
+     {{2, 34}, {1, 27}, {2, 20}, {26, 14}, {46, 6}, {61, 5}, {82, 6}, {93, 8}, {97, 15}, {99, 23}, {99, 31}, {97, 34}},
+     {{30, 16}, {48, 7}, {55, 7}, {55, 16}}, 5, {{57, 16}, {57, 7}, {75, 7}, {90, 10}, {88, 15}}, {19, 80}},
+    // Elroq, traced from a side photo: compact SUV, short overhangs, high flat roof.
+    {{"Elroq", nullptr, nullptr}, 12,
+     {{0, 35}, {0, 30}, {1, 20}, {7, 17}, {24, 14}, {46, 4}, {58, 3}, {85, 4}, {93, 6}, {97, 14}, {100, 25}, {99, 34}},
+     {{32, 14}, {50, 5}, {56, 5}, {57, 13}}, 5, {{59, 13}, {59, 5}, {78, 5}, {85, 10}, {82, 12}}, {17, 84}},
     // Anything else: a generic hatchback.
     {{nullptr, nullptr, nullptr}, 9,
      {{3, 33}, {2, 25}, {8, 20}, {28, 17}, {38, 8}, {72, 8}, {92, 15}, {98, 20}, {98, 33}},
